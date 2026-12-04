@@ -182,10 +182,12 @@ def check_endpoint(access_url, context, sources=None):
 
 def load_sources(metadata, access_url):
     sources = Aggregator.getSource(metadata)
-    if sources is False:
-        sources_obj = Sources('absent', 'absent', 'absent')
-    else:
+    if isinstance(sources, str) and sources.strip():
+        sources_obj = Sources(sources.strip(), 'Absent', 'Absent')
+    elif isinstance(sources, dict):
         sources_obj = Sources(sources.get('web', 'Absent'), sources.get('name', 'Absent'), sources.get('email', 'Absent'))
+    else:
+        sources_obj = Sources('absent', 'absent', 'absent')
 
     if sources_obj.web == 'Absent':
         try:
