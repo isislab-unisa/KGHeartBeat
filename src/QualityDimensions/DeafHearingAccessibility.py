@@ -11,10 +11,10 @@ class DeafHearingAccessibility:
         return
     
     def image_metadata(self, sparql_endpoint, void_file_url, resources):
-        return utils.run_with_timeout(utils.check_metadata_media_type,args=(sparql_endpoint, void_file_url, resources, "image/",), timeout=3600)
+        return utils.evaluate_metadata_media_type(sparql_endpoint, void_file_url, resources, "image/")
 
     def video_meta(self, sparql_endpoint, void_file_url, resources):
-        return utils.run_with_timeout(utils.check_metadata_media_type,args=(sparql_endpoint, void_file_url, resources, "video/",), timeout=3600)
+        return utils.evaluate_metadata_media_type(sparql_endpoint, void_file_url, resources, "video/")
     
     def video(self, sparql_endpoint, total_resources_in_kg):
         if not utils.is_url(sparql_endpoint):
@@ -22,18 +22,21 @@ class DeafHearingAccessibility:
         else:
             video_exts = ('.mp4', '.avi', '.mov', '.wmv', '.flv', '.mkv', '.webm','.mpeg', '.mpg')
             video_count = query.fetch_objects(sparql_endpoint,condition=video_exts)
-            if isinstance(video_count,int) and isinstance(total_resources_in_kg,int) and total_resources_in_kg > 0:
-                    return (video_count / total_resources_in_kg), f"Number of videos: {video_count}"
+            if isinstance(video_count, int) and video_count and isinstance(total_resources_in_kg, int) and total_resources_in_kg > 0:
+                return (video_count / total_resources_in_kg), f"Number of videos: {video_count}"
             elif isinstance(video_count,int):
-                return 0, f"Total video resources found: {video_count}"
+                details = f"Video resources detected by the coverage check: {video_count}"
+                return 0, utils.media_presence_audit(sparql_endpoint, 'video', details, video_count)
             else:
                 video_bool, videos_num = query.check_video_presence(sparql_endpoint)
                 if isinstance(videos_num,list) and isinstance(total_resources_in_kg,int) and total_resources_in_kg > 0:
                     return (videos_num / total_resources_in_kg), f"Number of videos: {videos_num}"
                 elif isinstance(videos_num,int):
-                    return 0, f"Total video resources found: {videos_num}"
+                    details = f"Video resources detected by the coverage check: {videos_num}"
+                    return 0, utils.media_presence_audit(sparql_endpoint, 'video', details, videos_num)
                 else:
-                    return 0, f"Error counting video resources: {videos_num}"
+                    details = f"Error counting video resources: {videos_num}"
+                    return 0, utils.media_presence_audit(sparql_endpoint, 'video', details)
 
     def check_video_description_subtitles(self, sparql_endpoint):
         if not utils.is_url(sparql_endpoint):

@@ -1425,50 +1425,46 @@ def is_subtitle(text):
 
 def check_metadata_media_type(sparql_endpoint, void_file_url, resources, media_type):
     checked_objects = []
-    
+    checked_object_urls = set()
+    matching_objects = []
+    errors = []
+
+    def check_objects(objects):
+        for obj in objects:
+            path = getattr(obj, "url", obj)
+            if not isinstance(path, str) or not path or not is_url(path) or path in checked_object_urls:
+                continue
+
+            checked_object_urls.add(path)
+            checked_objects.append(path)
+            try:
+                response = requests.head(path, timeout=10, allow_redirects=True)
+                status = response.status_code
+                if isinstance(status, int) and not 200 <= status < 300:
+                    errors.append(f"{path} returned HTTP {status}")
+                    continue
+                content_type = str(response.headers.get("Content-Type") or "").lower().strip()
+                if content_type.startswith(media_type):
+                    matching_objects.append(path)
+            except Exception as error:
+                errors.append(f"{path} raised {type(error).__name__}")
+
     # Check Search Engine Metadata resources
     if isinstance(resources, list) and len(resources) > 0:
-        for res in resources:
-            # Verifica che res abbia l'attributo url
-            if not hasattr(res, 'url'):
-                continue
-                
-            path = res.url
-            if path and is_url(path):
-                checked_objects.append(path)
-                try:
-                    response = requests.head(path, timeout=10, allow_redirects=True)
-                    content_type = response.headers.get('Content-Type', '')
-                    if media_type in content_type:
-                        return 1, path
-                except requests.RequestException as e:
-                    continue
-                except Exception as e:
-                    continue
+        check_objects(resources)
 
     # Check VoID file
     if is_url(void_file_url):
         try:
             void_file = VoIDAnalyses.parseVoID(void_file_url)
-            objects = VoIDAnalyses.get_all_obj(void_file)
-            
-            if not isinstance(objects, (list, tuple)):
-                objects = []
-                
-            for obj in objects:
-                if is_url(obj):
-                    checked_objects.append(obj)
-                    try:
-                        response = requests.head(obj, timeout=10, allow_redirects=True)
-                        content_type = response.headers.get('Content-Type', '')
-                        if media_type in content_type:
-                            return 1, obj
-                    except requests.RequestException:
-                        continue
-                    except Exception:
-                        continue
-        except Exception as e:
-            pass
+            if void_file is False:
+                errors.append(f"Unable to read VoID metadata from {void_file_url}")
+            else:
+                objects = VoIDAnalyses.get_all_obj(void_file)
+                if isinstance(objects, (list, tuple)):
+                    check_objects(objects)
+        except Exception as error:
+            errors.append(f"VoID metadata raised {type(error).__name__}")
 
     # Check SPARQL endpoint
     if is_url(sparql_endpoint):
@@ -1476,67 +1472,94 @@ def check_metadata_media_type(sparql_endpoint, void_file_url, resources, media_t
             objects = query.get_all_obj_in_meta(sparql_endpoint)
 
             if isinstance(objects, list):
-                for obj in objects:
-                    if is_url(obj):
-                        checked_objects.append(obj)
-                        try:
-                            response = requests.head(obj, timeout=10, allow_redirects=True)
-                            content_type = response.headers.get('Content-Type', '')
-                            if media_type in content_type:
-                                return 1, obj
-                        except requests.RequestException:
-                            continue
-                        except Exception:
-                            continue
-        except Exception as e:
-            pass
+                check_objects(objects)
+            else:
+                errors.append("SPARQL metadata query did not return a usable result")
+        except Exception as error:
+            errors.append(f"SPARQL metadata query raised {type(error).__name__}")
 
-    return 0, f"No {media_type} metadata found. Checked {len(checked_objects)} objects: {checked_objects[:5]}"
+    media_label = media_type.rstrip("/")
+    if matching_objects:
+        details = f"Found {len(matching_objects)} {media_label} resources in metadata: {matching_objects}"
+    else:
+        details = f"No {media_label} resources found in metadata (0 found). Checked {len(checked_objects)} objects: {checked_objects[:5]}"
+    if errors:
+        details += f". Encountered {len(errors)} probe errors. " + "; ".join(errors[:5])
+    return int(bool(matching_objects)), details
+
+
+def evaluate_metadata_media_type(sparql_endpoint, void_file_url, resources, media_type):
+    label = media_type.rstrip('/')
+    try:
+        result = run_with_timeout(
+            check_metadata_media_type, args=(sparql_endpoint, void_file_url, resources, media_type), timeout=3600
+        )
+    except Exception as error:
+        return 0, f"The {label} metadata calculation raised {type(error).__name__}: {error}"
+    return result if result else (0, f"The {label} metadata calculation did not complete")
+
+
+def media_presence_audit(sparql_endpoint, media_type, details, count=0):
+    """Add presence evidence to a zero coverage result without changing the score."""
+    if count > 0:
+        return (f"{details}. Retrieved links confirm that {media_type} is present. "
+                "Coverage requires a valid total resource count.")
+
+    present = query.has_media_resources(sparql_endpoint, media_type)
+    if present is True:
+        return (f"{details}. A separate SPARQL check found at least one {media_type} statement. "
+                "This confirms presence. The coverage score remains 0.")
+    if present is False:
+        return f"{details}. The presence check found no matching {media_type} statements."
+    return f"{details}. The {media_type} presence check was inconclusive."
+
 
 def check_sign_lang_string(string):
     sign_pattern = re.compile(r"signlanguage|sgn|ase|bfi|fsl|libras|lsf", re.IGNORECASE)
     return bool(sign_pattern.search(string))
 
 
-def estimate_file_size_gb(url, sample_bytes=5_000_000):
-    """
-    Estimate the file size of a remote file in gigabytes (GB).
-    
-    - Uses HEAD if available (exact).
-    - Otherwise streams up to `sample_bytes` to estimate.
-    """
-    #Try HEAD first
-
+def _response_size_bytes(headers):
+    content_range = headers.get('Content-Range', '')
+    if '/' in content_range:
+        size = content_range.rsplit('/', 1)[-1]
+    else:
+        size = headers.get('Content-Length')
+    if not size or size == '*':
+        return None
     try:
-        response = requests.head(url, allow_redirects=True)
-        size = response.headers.get('Content-Length')
-        if size:
-            return int(size) / (1024 ** 3)
-    except:
+        return int(size)
+    except (TypeError, ValueError):
+        return None
+
+
+def estimate_file_size_gb(url, sample_bytes=5_000_000):
+    """Return a remote file's exact size when exposed by HTTP headers."""
+    try:
+        response = requests.head(url, allow_redirects=True, timeout=10)
+        if 200 <= response.status_code < 400:
+            size = _response_size_bytes(response.headers)
+            if size is not None:
+                return size / (1024 ** 3)
+    except requests.RequestException:
         pass
 
-    # Fallback: estimate via streaming
-    try: 
-        response = requests.get(url, stream=True)
-        total = 0
-        start = time.time()
-        chunk_size = 8192  # 8 KB
-
-        for chunk in response.iter_content(chunk_size=chunk_size):
-            total += len(chunk)
-            if total >= sample_bytes:
-                break
-
-        elapsed = time.time() - start
-        if elapsed == 0:
-            return None
-
-        # Estimate total size from transfer rate (approximation)
-        rate = total / elapsed  
-        estimated_total = rate * 10  
-        return estimated_total / (1024 ** 3)
-    except:
+    range_size = max(1, int(sample_bytes))
+    try:
+        with requests.get(
+            url,
+            headers={'Range': f'bytes=0-{range_size - 1}'},
+            allow_redirects=True,
+            stream=True,
+            timeout=10,
+        ) as response:
+            if 200 <= response.status_code < 400:
+                size = _response_size_bytes(response.headers)
+                if size is not None:
+                    return size / (1024 ** 3)
+    except requests.RequestException:
         return None
+    return None
 
 def count_syllables(word):
     word = word.lower()

@@ -2,11 +2,15 @@ import requests
 import os
 import sys
 from urllib.parse import urlsplit
+from rdflib import Graph
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import query
 import VoIDAnalyses
 import utils
 from API import Aggregator
+from accessibility_audit import (
+    AUDIT_USER_AGENT, WIKIDATA_CATALOG_URL, WIKIDATA_LABEL_SAMPLE_URL, is_wikidata_query_endpoint,
+)
 
 class Accessibility4All:
     def __init__(self):
@@ -135,14 +139,22 @@ class Accessibility4All:
     def check_authentication(self, sparql_endpoint):
         if utils.is_url(sparql_endpoint):
             try:
-                response = requests.get(sparql_endpoint)
+                response = requests.get(
+                    sparql_endpoint,
+                    params={'query': 'ASK {}'},
+                    headers={
+                        'User-Agent': AUDIT_USER_AGENT,
+                        'Accept': 'application/sparql-results+json',
+                    },
+                    timeout=10,
+                )
                 if response.status_code == 200:
                     return (1, sparql_endpoint)
                 elif response.status_code == 401:
                     return (0, sparql_endpoint)
                 else:
                     return (0, f"{sparql_endpoint} (status: {response.status_code})")
-            except Exception as e:
+            except requests.RequestException as e:
                 return (0, str(e))
         else:
             return (0, "No SPARQL endpoint provided")
@@ -313,17 +325,14 @@ class Accessibility4All:
         large_dump = False
         dumps = []
         for resources in resourcesDH:
-            if resources.get("status") == "active" and resources.get("type") == "full_download" and (utils.check_common_acceppted_format(resources.get("format")) or utils.check_if_zipped_dump(resources.get("format"))):
+            if resources.get("status") == "active" and resources.get("type") == "full_download":
                 dumps.append(resources['path'])
-                try:
-                    size = utils.estimate_file_size_gb(resources['path'])
-                except Exception as e:
-                    size = False
-                if isinstance(size, float) and size < 0.500:
+                size = utils.estimate_file_size_gb(resources['path'])
+                if isinstance(size, (int, float)) and size < 0.500:
                     small_dump = True
-                elif isinstance(size, float) and 0.500 <= size < 4:
+                elif isinstance(size, (int, float)) and 0.500 <= size < 4:
                     medium_dump = True
-                elif isinstance(size, float) and size >= 4:
+                elif isinstance(size, (int, float)) and size >= 4:
                     large_dump = True
         
         if utils.is_url(void_file_url):
@@ -369,15 +378,16 @@ class Accessibility4All:
     def image(self, sparql_endpoint, total_resources_in_kg, limit=None):
         if utils.is_url(sparql_endpoint):
             image_in_kg = query.getImageIri(sparql_endpoint, limit=limit)
-            if isinstance(image_in_kg, list) and isinstance(total_resources_in_kg, int) and total_resources_in_kg > 0:
-                image_ratio = len(image_in_kg) / total_resources_in_kg
-                return (image_ratio, "Number of images in the KG: " + str(len(image_in_kg)))
-            elif isinstance(image_in_kg, list):
-                return (0, "Number of images in the KG: " + str(len(image_in_kg)))
-            elif image_in_kg == False or total_resources_in_kg == False:
-                return (0, 'Error querying SPARQL endpoint')
-            else:
-                return (0, "No images found")
+            if isinstance(image_in_kg, list):
+                count = len(image_in_kg)
+                details = f"Number of images in the KG: {count}"
+                if count and isinstance(total_resources_in_kg, int) and total_resources_in_kg > 0:
+                    return (count / total_resources_in_kg, details)
+                details = f"Images detected by the coverage check: {count}"
+                return (0, utils.media_presence_audit(sparql_endpoint, 'image', details, count))
+            details = ('Error querying SPARQL endpoint'
+                       if image_in_kg is False or total_resources_in_kg is False else 'No images found')
+            return (0, utils.media_presence_audit(sparql_endpoint, 'image', details))
         else:
             return (0, "No SPARQL endpoint provided")
     
@@ -473,9 +483,10 @@ class Accessibility4All:
         # Check availability in the download links in the search engine metadata
         resourcesDH = Aggregator.getOtherResources(idKG)
         resourcesDH = utils.insertAvailability(resourcesDH)
-        available_download = any(res.get("status") == "active" and 
-                                 res.get("type") == "full_download" and (
-                                 utils.check_common_acceppted_format(res.get("format") or utils.url_points_to_graph_file(res.get("url")))) for res in resourcesDH)
+        available_download = any(
+            res.get("status") == "active" and res.get("type") == "full_download"
+            for res in resourcesDH
+        )
 
         # Check links availability from the SPARQL endpoint if online
         if utils.is_url(sparql_endpoint_url):
@@ -601,6 +612,47 @@ class Accessibility4All:
         return 0, "; ".join(errors) if errors else (
             "No SPARQL endpoint or VoID file provided to check languages in the metadata"
         )
+
+    def language_audit_details(self, endpoint, data_language, metadata_language):
+        """Return language evidence for zero scores without taking part in scoring."""
+        data_score, data_details = data_language
+        metadata_score, metadata_details = metadata_language
+        if not is_wikidata_query_endpoint(endpoint):
+            return data_details, metadata_details
+
+        headers = {'User-Agent': AUDIT_USER_AGENT}
+        if data_score == 0:
+            entity_url = WIKIDATA_LABEL_SAMPLE_URL
+            try:
+                response = requests.get(entity_url, headers=headers, timeout=10)
+                response.raise_for_status()
+                labels = response.json()['entities']['Q42']['labels']
+                if not isinstance(labels, dict):
+                    raise ValueError('Missing label map')
+                data_details += (
+                    f". Audit found {len(labels)} distinct label language tags on the example Wikidata item Q42. "
+                    f"Source {entity_url}"
+                )
+            except Exception:
+                data_details += '. The Wikidata entity label audit was inconclusive.'
+
+        if metadata_score == 0:
+            catalog_url = WIKIDATA_CATALOG_URL
+            try:
+                response = requests.get(catalog_url, headers=headers, timeout=10)
+                response.raise_for_status()
+                graph = Graph().parse(data=response.content, format='xml')
+                total, tagged = VoIDAnalyses.getMetadataLanguageCounts(graph)
+                if total == 0:
+                    raise ValueError('Missing dataset or distribution metadata')
+                metadata_details += (
+                    f". Audit found {tagged} of {total} dataset and distribution metadata triples with "
+                    f"language tags in Wikidata's published DCAT-AP catalog. Source {catalog_url}"
+                )
+            except Exception:
+                metadata_details += '. The Wikidata DCAT-AP language audit was inconclusive.'
+
+        return data_details, metadata_details
 
 #aa = Accessibility4All()
 #print(aa.metadata_lang("https://dbpedia.org/sparql"))

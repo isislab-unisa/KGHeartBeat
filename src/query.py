@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 import rdflib
 from urllib.parse import quote
 
+from accessibility_audit import IMAGE_MATCHES, IMAGE_PREFIXES, METADATA_LANGUAGE_QUERY, media_presence_query
+
 
 PROPERTY_TYPES = (
     'http://www.w3.org/1999/02/22-rdf-syntax-ns#Property',
@@ -1996,31 +1998,28 @@ def getImagesTriples(endpoint_url):
         print(e)
         return False
 
+def has_media_resources(endpoint_url, media_type):
+    """Check for one matching media statement without computing coverage."""
+    try:
+        result = _query(endpoint_url, media_presence_query(endpoint_url, media_type), timeout=10)
+        if isinstance(result, dict):
+            present = result.get('boolean')
+            return present if isinstance(present, bool) else None
+        elif isinstance(result, Document):
+            value = result.getElementsByTagNameNS('http://www.w3.org/2005/sparql-results#', 'boolean')[0]
+            return {'true': True, 'false': False}.get(value.firstChild.data.strip())
+    except Exception:
+        return None
+    return None
+
+
 @log_in_out
 def getImageIri(endpoint_url, limit=None):
     """Retrieve image IRIs, optionally bounded by the analysis triple limit."""
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError('limit must be a positive integer or None')
     sparql = SPARQLWrapper(endpoint_url)
-    query_text = '''
-    PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-    PREFIX schema: <http://schema.org/>
-    PREFIX dbo: <http://dbpedia.org/ontology/>
-    PREFIX wdt: <http://www.wikidata.org/prop/direct/>
-    PREFIX dcterms: <http://purl.org/dc/terms/>
-    PREFIX sioc: <http://rdfs.org/sioc/ns#>
-    PREFIX exif: <http://www.w3.org/2003/12/exif/ns#>
-    PREFIX dcmitype: <http://purl.org/dc/dcmitype/>
-
-    SELECT DISTINCT ?o
-    WHERE {
-    VALUES ?prop {
-        foaf:depiction dcterms:thumbnail foaf:img foaf:thumbnail schema:image schema:photo 
-        schema:logo schema:thumbnail schema:thumbnailUrl foaf:image schema:contentUrl 
-        dbo:thumbnail dbo:image sioc:avatar wdt:P18 <http://example.org/hasImage> exif:image dcmitype:Image
-    }
-    ?resource ?prop ?o .
-    }'''
+    query_text = f'{IMAGE_PREFIXES} SELECT DISTINCT ?o WHERE {{ {IMAGE_MATCHES} }}'
     if limit is not None:
         query_text += f' LIMIT {limit}'
     sparql.setQuery(query_text)
@@ -2429,18 +2428,7 @@ def get_metadata_languages(endpoint_url):
 def get_metadata_language_counts(endpoint_url):
     """Return (all metadata triples, triples whose object has a language tag)."""
     sparql = SPARQLWrapper(endpoint_url)
-    sparql.setQuery("""
-        PREFIX void: <http://rdfs.org/ns/void#>
-        PREFIX dcat: <http://www.w3.org/ns/dcat#>
-        SELECT (COUNT(*) AS ?total)
-               (SUM(IF(isLiteral(?o), IF(LANG(?o) != "", 1, 0), 0)) AS ?tagged)
-        WHERE {
-            SELECT DISTINCT ?dataset ?p ?o WHERE {
-                ?dataset a ?type ; ?p ?o .
-                VALUES ?type { void:Dataset dcat:Dataset dcat:Distribution }
-            }
-        }
-    """)
+    sparql.setQuery(METADATA_LANGUAGE_QUERY)
     sparql.setReturnFormat(JSON)
     sparql.setTimeout(300)
     try:

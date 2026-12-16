@@ -87,6 +87,9 @@ class EvaluateHumanCenteredAcc:
             data_lang_score = (0, "Error fetching languages")
         
         metadata_lang = self.accessibility4all.metadata_lang(self.query_endpoint, self.kg_quality.extra.urlVoid)
+        data_lang_details, metadata_lang_details = self.accessibility4all.language_audit_details(
+            self.kg_quality.extra.endpointUrl, data_lang_score, metadata_lang
+        )
 
         if self.data_available:
             # numLabel counts annotation statements, so several labels on one
@@ -109,10 +112,10 @@ class EvaluateHumanCenteredAcc:
         return {
             "metadata_language": {
                 "score": metadata_lang[0],
-                "details": metadata_lang[1]},
+                "details": metadata_lang_details},
             "data_language": {
                 "score": data_lang_score[0],
-                "details": data_lang_score[1]},
+                "details": data_lang_details},
             "human_readable_labels": {
                 "score": human_readable_labels_score[0],
                 "details": human_readable_labels_score[1]},
@@ -127,17 +130,12 @@ class EvaluateHumanCenteredAcc:
 
 
     def evaluate_operable(self):
-        status_sparql_endpoint = self.kg_quality.availability.sparqlEndpoint
         status_dump1 = self.kg_quality.availability.RDFDumpM
         status_dum2 = self.kg_quality.availability.RDFDumpQ
 
         contact_person = self.accessibility4all.contact_point(self.search_engine_metadata, self.query_endpoint, self.kg_quality.extra.urlVoid)
         dump_size = self.accessibility4all.dump_size(self.kg_quality.extra.urlVoid, self.query_endpoint, self.kg_quality.extra.KGid)
-        
-        if status_sparql_endpoint == 'Available':
-            auth = (1, f"SPARQL endpoint status: {status_sparql_endpoint}")
-        else:
-            auth = (0, f"SPARQL endpoint status: {status_sparql_endpoint}")
+        auth = self.accessibility4all.check_authentication(self.kg_quality.extra.endpointUrl)
 
         dump_format = self.kg_quality.extra.commonMediaType
         if dump_format == True:
