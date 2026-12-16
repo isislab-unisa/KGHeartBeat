@@ -9,7 +9,7 @@ import VoIDAnalyses
 import utils
 from API import Aggregator
 from accessibility_audit import (
-    AUDIT_USER_AGENT, WIKIDATA_CATALOG_URL, WIKIDATA_LABEL_SAMPLE_URL, is_wikidata_query_endpoint,
+    AUDIT_USER_AGENT, WIKIDATA_CATALOG_URL, is_wikidata_query_endpoint,
 )
 
 class Accessibility4All:
@@ -592,7 +592,7 @@ class Accessibility4All:
             if isinstance(counts, tuple) and counts[0] > 0:
                 total, tagged = counts
                 return round(tagged / total, 2), (
-                    f"Metadata with language tags: {tagged}/{total} (SPARQL endpoint)"
+                    f"Language-tagged metadata statements: {tagged}"
                 )
             errors.append(f"Error querying SPARQL endpoint: {counts}" if not isinstance(counts, tuple)
                           else "No dataset metadata found in SPARQL endpoint")
@@ -603,7 +603,7 @@ class Accessibility4All:
                 total, tagged = VoIDAnalyses.getMetadataLanguageCounts(graph)
                 if total > 0:
                     return round(tagged / total, 2), (
-                        f"Metadata with language tags: {tagged}/{total} (VoID file)"
+                        f"Language-tagged metadata statements: {tagged}"
                     )
                 errors.append("No dataset metadata found in VoID file")
             else:
@@ -621,21 +621,6 @@ class Accessibility4All:
             return data_details, metadata_details
 
         headers = {'User-Agent': AUDIT_USER_AGENT}
-        if data_score == 0:
-            entity_url = WIKIDATA_LABEL_SAMPLE_URL
-            try:
-                response = requests.get(entity_url, headers=headers, timeout=10)
-                response.raise_for_status()
-                labels = response.json()['entities']['Q42']['labels']
-                if not isinstance(labels, dict):
-                    raise ValueError('Missing label map')
-                data_details += (
-                    f". Audit found {len(labels)} distinct label language tags on the example Wikidata item Q42. "
-                    f"Source {entity_url}"
-                )
-            except Exception:
-                data_details += '. The Wikidata entity label audit was inconclusive.'
-
         if metadata_score == 0:
             catalog_url = WIKIDATA_CATALOG_URL
             try:
@@ -646,8 +631,7 @@ class Accessibility4All:
                 if total == 0:
                     raise ValueError('Missing dataset or distribution metadata')
                 metadata_details += (
-                    f". Audit found {tagged} of {total} dataset and distribution metadata triples with "
-                    f"language tags in Wikidata's published DCAT-AP catalog. Source {catalog_url}"
+                    f". Language-tagged metadata statements: {tagged}"
                 )
             except Exception:
                 metadata_details += '. The Wikidata DCAT-AP language audit was inconclusive.'
