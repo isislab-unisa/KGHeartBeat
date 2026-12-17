@@ -24,6 +24,7 @@ sys.path.insert(0, str(SRC_DIR))
 import VoIDAnalyses
 import query
 import utils
+from accessibility_audit import AUDIT_USER_AGENT
 from API import LODCloudAPI
 from QualityDimensions.Accessibility4All import Accessibility4All
 from QualityDimensions.Accessibility4VisuallyImpaired import Accessibility4VisuallyImpaired
@@ -142,6 +143,75 @@ def _lod_resources(metadata):
     return resources
 
 
+def _response_size_gb(headers):
+    content_range = headers.get("Content-Range", "")
+    size = content_range.rsplit("/", 1)[-1] if "/" in content_range else headers.get("Content-Length")
+    if not size or size == "*":
+        return None
+    try:
+        return int(size) / (1024 ** 3)
+    except (TypeError, ValueError):
+        return None
+
+
+def _lodcloud_download_info(url):
+    if not utils.is_url(url):
+        return False, None
+
+    headers = {"User-Agent": AUDIT_USER_AGENT}
+    try:
+        response = requests.head(
+            url, headers=headers, allow_redirects=True, timeout=10
+        )
+    except requests.RequestException:
+        response = None
+
+    if response is not None and response.status_code not in (405, 501):
+        if not 200 <= response.status_code < 400:
+            return False, None
+        return True, _response_size_gb(response.headers)
+
+    try:
+        with requests.get(
+            url,
+            headers={**headers, "Range": "bytes=0-0"},
+            allow_redirects=True,
+            stream=True,
+            timeout=10,
+        ) as response:
+            if not 200 <= response.status_code < 400:
+                return False, None
+            return True, _response_size_gb(response.headers)
+    except requests.RequestException:
+        return False, None
+
+
+def _dump_size_score(size_gb):
+    if size_gb < 0.5:
+        return 1
+    if size_gb < 4:
+        return 0.5
+    return 0
+
+
+def _lodcloud_download_metrics(full_downloads):
+    dump_links = []
+    size_scores = []
+    available_download = False
+    for resource in full_downloads:
+        url = resource.get("path")
+        if not utils.is_url(url):
+            continue
+        dump_links.append(url)
+        is_available, size_gb = _lodcloud_download_info(url)
+        if not is_available:
+            continue
+        available_download = True
+        if size_gb is not None:
+            size_scores.append(_dump_size_score(size_gb))
+    return available_download, max(size_scores) if size_scores else 0, dump_links
+
+
 def analyze_dataset(dataset_id, metadata):
     endpoint = LODCloudAPI.getSPARQLEndpoint(metadata) or False
     website = metadata.get("website") or False
@@ -183,7 +253,11 @@ def analyze_dataset(dataset_id, metadata):
         data_language = (1, f"Languages available: {dataset_languages}") if isinstance(dataset_languages, list) and dataset_languages else (0, "No language specified")
     else:
         data_language = (0, "No SPARQL endpoint available")
-    sparql_available = bool(query.check_if_up(endpoint)) if utils.is_url(endpoint) else False
+    data_language_details, metadata_language_details = accessibility.language_audit_details(
+        endpoint, data_language, metadata_language
+    )
+    authentication_check = accessibility.check_authentication(endpoint)
+    sparql_available = authentication_check[0] == 1
     evaluator_sparql_status = (
         1 if sparql_available else 0,
         "SPARQL endpoint status: " + ("Available" if sparql_available else "Unavailable"),
@@ -219,15 +293,15 @@ def analyze_dataset(dataset_id, metadata):
         "void_file": void_url,
         "open_license": accessibility.open_license(license_value, metadata.get("license_id")),
         "webpage_status": accessibility.webpage_status(metadata, endpoint, void_url),
-        "check_authentication": accessibility.check_authentication(endpoint),
+        "check_authentication": authentication_check,
         "sparql_availability_evaluator": evaluator_sparql_status,
         "metadata_broken_links_rate": broken_links_result,
         "version": accessibility.version(void_url, endpoint),
         "assistive_technologies": accessibility.assistive_technologies(endpoint, void_url),
         "canonical_citation": accessibility.canonical_citation(void_url, endpoint, metadata),
         "contact_point": accessibility.contact_point(metadata, endpoint, void_url),
-        "metadata_lang": metadata_language,
-        "data_lang": data_language,
+        "metadata_lang": (metadata_language[0], metadata_language_details),
+        "data_lang": (data_language[0], data_language_details),
         "image": accessibility.image(endpoint, total_resources),
         "human_redeable_labels": accessibility.human_redeable_labels(endpoint),
         "example": accessibility.examples(void_url, endpoint, metadata),
@@ -253,42 +327,21 @@ def analyze_dataset(dataset_id, metadata):
     # their LOD Cloud equivalents here so the run never silently mixes catalogs.
     full_downloads = [r for r in resources if r["type"] == "full_download"]
     known_formats = [r["format"] for r in full_downloads if r["format"]]
-    supported_formats = [fmt for fmt in known_formats if utils.check_common_acceppted_format(fmt)]
+    supported_formats = [
+        fmt for fmt in known_formats
+        if isinstance(fmt, str) and utils.check_common_acceppted_format([fmt])
+    ]
     common_format_score = 1 if supported_formats else 0.5 if full_downloads else 0
     result["common_format_availability"] = (common_format_score, known_formats)
-    available_download = any(
-        utils.check_common_acceppted_format(r.get("format"))
-        or utils.check_if_zipped_dump(r.get("format"))
-        or utils.url_points_to_graph_file(r.get("path"))
-        for r in full_downloads
-    )
+    available_download, dump_size_score, dump_links = _lodcloud_download_metrics(full_downloads)
     result["alternative_access_point"] = (
         int(available_download and sparql_available),
         {"download": available_download, "sparql_endpoint": sparql_available, "api": False},
     )
-    # dump_size estimates sizes of advertised LOD Cloud full downloads and VoID dumps.
-    dump_links = [r.get("path") for r in full_downloads if utils.is_url(r.get("path"))]
-    size_scores = []
-    for link in dump_links:
-        try:
-            size = utils.estimate_file_size_gb(link)
-            if isinstance(size, float):
-                size_scores.append(1 if size < 0.5 else 0.5 if size < 4 else 0)
-        except Exception:
-            pass
-    if utils.is_url(void_url):
-        void_data = VoIDAnalyses.parseVoID(void_url)
-        void_dump = VoIDAnalyses.getDataDump(void_data) if void_data is not False else False
-        if utils.is_url(void_dump):
-            dump_links.append(void_dump)
-            try:
-                size = utils.estimate_file_size_gb(void_dump)
-                if isinstance(size, float):
-                    size_scores.append(1 if size < 0.5 else 0.5 if size < 4 else 0)
-            except Exception:
-                pass
-    result["dump_size"] = (max(size_scores) if size_scores else 0,
-                           dump_links if dump_links else "No data dumps found")
+    result["dump_size"] = (
+        dump_size_score,
+        dump_links if dump_links else "No data dumps found",
+    )
     result.update(_evaluator_scores(result))
     return result
 
