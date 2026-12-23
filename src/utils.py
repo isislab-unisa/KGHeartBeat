@@ -1582,7 +1582,7 @@ def count_syllables(word):
     return syllables
 
 def lix_score(text):
-    """Return LIX using sentence length and the fraction of long words."""
+    """Return LIX using sentence length and the percentage of long words."""
     sentences = sent_tokenize(text)
     words = [word for word in word_tokenize(text) if any(char.isalnum() for char in word)]
     if not words:
@@ -1591,7 +1591,7 @@ def lix_score(text):
     long_words = [word for word in words if len(word) > 6]
     return (
         len(words) / max(len(sentences), 1)
-        + len(long_words) / len(words)
+        + 100 * len(long_words) / len(words)
     )
 
 

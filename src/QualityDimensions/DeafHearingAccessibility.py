@@ -38,7 +38,7 @@ class DeafHearingAccessibility:
                     details = f"Error counting video resources: {videos_num}"
                     return 0, utils.media_presence_audit(sparql_endpoint, 'video', details)
 
-    def check_video_description_subtitles(self, sparql_endpoint, limit=None):
+    def check_video_description_subtitles(self, sparql_endpoint, limit=None, evidence=None):
         if not utils.is_url(sparql_endpoint):
             return {
                 "description_ratio": (0, "No SPARQL endpoint provided"),
@@ -52,8 +52,13 @@ class DeafHearingAccessibility:
             video_exts = ('.mp4', '.avi', '.mov', '.wmv', '.flv', '.mkv', '.webm','.mpeg', '.mpg')
             videos = query.fetch_objects_value(sparql_endpoint,condition=video_exts, max_objects=limit)
             if not isinstance(videos, list) or not len(videos) > 0:
-                _, videos = query.check_video_presence(sparql_endpoint, limit=limit if limit is not None else False)
+                status, videos = query.check_video_presence(sparql_endpoint, limit=limit if limit is not None else False)
 
+                if evidence is not None and isinstance(status, Exception):
+                    raise status
+            if evidence is not None:
+                videos = list(dict.fromkeys(videos))
+                evidence.update(items=videos, described=[])
             if isinstance(videos, list) and len(videos) > 0:
                 for video in videos:
                     sub = False
@@ -72,6 +77,8 @@ class DeafHearingAccessibility:
                             count_sub += 1
                         if desc:
                             count_desc += 1
+                            if evidence is not None:
+                                evidence['described'].append(video)
                         if sign_lang:
                             count_sign += 1
                 description_ratio = count_desc / len(videos) if len(videos) > 0 else 0
@@ -89,7 +96,7 @@ class DeafHearingAccessibility:
                     "sign_language_ratio": (0, f"No video resources found in the KG: {videos}"),
                 }
 
-    def check_audio_description_subtitles(self, sparql_endpoint, limit=None):
+    def check_audio_description_subtitles(self, sparql_endpoint, limit=None, evidence=None):
         if not utils.is_url(sparql_endpoint):
             return {
                 "description_ratio": (0, "No SPARQL endpoint provided"),
@@ -103,8 +110,13 @@ class DeafHearingAccessibility:
             audio_exts = ('.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.wma', '.aiff')
             audios = query.fetch_objects_value(sparql_endpoint,condition=audio_exts, max_objects=limit)
             if not isinstance(audios, list) or not len(audios) > 0:
-                _, audios = query.check_audio_presence(sparql_endpoint, limit=limit if limit is not None else False)
+                status, audios = query.check_audio_presence(sparql_endpoint, limit=limit if limit is not None else False)
 
+                if evidence is not None and isinstance(status, Exception):
+                    raise status
+            if evidence is not None:
+                audios = list(dict.fromkeys(audios))
+                evidence.update(items=audios, described=[])
             if isinstance(audios, list) and len(audios) > 0:
                 for audio in audios:
                     sub = False
@@ -123,6 +135,8 @@ class DeafHearingAccessibility:
                             count_sub += 1
                         if desc:
                             count_desc += 1
+                            if evidence is not None:
+                                evidence['described'].append(audio)
                         if sign_lang:
                             count_sign += 1
                 description_ratio = (count_desc / len(audios)) if len(audios) > 0 else 0

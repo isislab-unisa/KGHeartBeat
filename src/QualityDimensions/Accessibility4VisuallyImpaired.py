@@ -10,11 +10,14 @@ class Accessibility4VisuallyImpaired:
     def __init__(self):
         pass
 
-    def alt_image(self,sparql_endpoint, limit=None):
+    def alt_image(self,sparql_endpoint, limit=None, observations=None):
         if not utils.is_url(sparql_endpoint):
             return (0, "No SPARQL endpoint provided")
         else:
             images = query.getImageIri(sparql_endpoint, limit=limit)
+            if observations is not None and isinstance(images, list):
+                observations.setdefault('image', {})['scanned_items'] = len(images)
+                observations['alt_image'] = {'scanned_items': len(images), 'matched_items': 0}
             if isinstance(images, list) and len(images) > 0:
                 count_with_alt = 0
                 for i, img in enumerate(images, 1):
@@ -26,6 +29,8 @@ class Accessibility4VisuallyImpaired:
                             print(f"Processed {i}/{len(images)} images...")
                     else:
                         continue
+                if observations is not None:
+                    observations['alt_image']['matched_items'] = count_with_alt
                 return (count_with_alt / len(images), "Total number of images recovered: " + str(len(images)))
             if isinstance(images, list) and len(images) == 0:
                 return (0, "No images found in the KG")

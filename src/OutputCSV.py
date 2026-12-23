@@ -16,6 +16,7 @@ import requests
 from ExternalLink import ExternalLink
 from result_paths import results_dir
 from MetricsOutput import MetricsOutput
+from QualityDimensions.HumanAccessibility import HumanAccessibility, CSV_COLUMNS as HUMAN_COLUMNS
 from QualityDimensions.FiveStar import FiveStar, CSV_COLUMNS
 from QualityDimensions.AmountOfData import AmountOfData
 from QualityDimensions.Availability import Availability
@@ -63,12 +64,16 @@ class OutputCSV(MetricsOutput):
 
         if not include_dimensions:
             header.append('Overall accessibility score')
+        else:
+            header.extend(HUMAN_COLUMNS)
         header.append('Extra_Triple-retrieval')
         header.append('Dataset source' if not include_dimensions else 'dataset_source')
         header.extend(CSV_COLUMNS if not include_dimensions else (
             'FiveStar_Open-Web', 'FiveStar_Structured-data', 'FiveStar_Open-format',
             'FiveStar_URI-identification', 'FiveStar_External-links',
             'FiveStar_Rating', 'FiveStar_Assessment-status', 'FiveStar_Evidence'))
+        if not include_dimensions:
+            header.append('Human accessibility evidence')
         here = os.path.dirname(os.path.abspath(__file__))
         save_path = str(results_dir())
         if include_dimensions == False:
@@ -116,10 +121,14 @@ class OutputCSV(MetricsOutput):
                         self.kgQuality.extra.scoreObj.availabilityScoreValue,self.kgQuality.extra.scoreObj.licensingScoreValue,self.kgQuality.extra.scoreObj.interlinkingScoreValue,self.kgQuality.extra.scoreObj.performanceScoreValue,self.kgQuality.extra.scoreObj.accuracyScoreValue,self.kgQuality.extra.scoreObj.consistencyScoreValue,self.kgQuality.extra.scoreObj.concisenessScoreValue,self.kgQuality.extra.scoreObj.verifiabilityScoreValue,self.kgQuality.extra.scoreObj.reputationScoreValue,self.kgQuality.extra.scoreObj.believabilityScoreValue,self.kgQuality.extra.scoreObj.currencyScoreValue,self.kgQuality.extra.scoreObj.volatilityScoreValue,
                         self.kgQuality.extra.scoreObj.completenessScoreValue,self.kgQuality.extra.scoreObj.amountScoreValue,self.kgQuality.extra.scoreObj.repConsScoreValue,self.kgQuality.extra.scoreObj.repConcScoreValue,self.kgQuality.extra.scoreObj.understScoreValue,self.kgQuality.extra.scoreObj.interpretabilityScoreValue,self.kgQuality.extra.scoreObj.versatilityScoreValue,self.kgQuality.extra.scoreObj.securityScoreValue,self.kgQuality.interlinking.skosMapping, self.kgQuality.extra.scoreObj.labelValue, self.kgQuality.extra.scoreObj.misplacedValue, self.kgQuality.extra.scoreObj.undefValue, self.kgQuality.extra.scoreObj.uriValue, self.kgQuality.extra.scoreObj.rdfValue, self.kgQuality.extra.scoreObj.blankValue, self.kgQuality.extra.metadataMediaType, self.kgQuality.extra.commonMediaType,self.kgQuality.extra.scoreObj.vocabsValue,self.kgQuality.extra.scoreObj.tpValue,self.kgQuality.extra.scoreObj.latencyValue]
 
+                ha = self.kgQuality.human_accessibility
+                data.extend(HumanAccessibility(ha).csv_scores())
             data.append(json.dumps(getattr(self.kgQuality.extra, 'tripleRetrieval', {})))
             data.append(getattr(self.kgQuality.extra, 'datasetSource', 'unknown'))
             five_star = getattr(self.kgQuality, 'five_star', None)
             data.extend((five_star if isinstance(five_star, FiveStar) else FiveStar()).csv_values())
+            if not include_dimensions:
+                data.append(json.dumps(HumanAccessibility(ha).csv_evidence(), separators=(',', ':')))
             writer.writerow(data)
     
     def normalizeScore(filename):

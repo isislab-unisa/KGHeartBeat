@@ -31,7 +31,6 @@ def run(directory):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
     from analyses import analysis_session
     from evaluate_fairness import EvaluateFAIRness
-    from evaluate_human_centered_acc import EvaluateHumanCenteredAcc
     from score import Score
 
     date = datetime.now(timezone.utc).date().isoformat()
@@ -39,7 +38,7 @@ def run(directory):
               {'rdf_dump': str(directory / source['filename']) if source['type'] == 'upload' else source['url']})
     # Uploaded private files remain excluded from optional profiling because
     # RDF parsing can resolve external resources.
-    with analysis_session(date, **target, triple_limit=int(os.environ['KGH_TRIPLE_LIMIT']),
+    with analysis_session(date, include_human_accessibility=True, **target, triple_limit=int(os.environ['KGH_TRIPLE_LIMIT']),
                           include_profile=source['type'] != 'upload') as kg:
         score = Score(kg, 20)
         total, normalized = score.getWeightedDimensionScore(1)
@@ -52,7 +51,6 @@ def run(directory):
         evaluation.evaluate_reusability()
         evaluation.calculate_FAIR_score()
         kg.fairness = evaluation.fairness
-        kg.human_accessibility = EvaluateHumanCenteredAcc(kg).evaluate_all()
 
     result = export_assessment(kg, date, directory)
     temporary = directory / 'result.tmp'

@@ -6,11 +6,18 @@ from rdflib import Graph
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import query
 import VoIDAnalyses
+from QualityDimensions.base import MISSING_VALUE
 import utils
 from API import Aggregator
 from accessibility_audit import (
     AUDIT_USER_AGENT, WIKIDATA_CATALOG_URL, is_wikidata_query_endpoint,
 )
+
+def dump_size_score(size_gib):
+    """The HTTP helper returns GiB. AccessibleLOD specifies decimal MB and GB."""
+    size = round(size_gib * 1024 ** 3)
+    return 1 if size < 500_000_000 else 0.5 if size <= 4_000_000_000 else 0
+
 
 class Accessibility4All:
     def __init__(self):
@@ -94,7 +101,7 @@ class Accessibility4All:
             return self.open_license_value
         else:
             # Request failed
-            return (0, "Failed to retrieve open license list")
+            return (MISSING_VALUE, "Failed to retrieve open license list")
         
     def webpage_status(self, search_engine_metadata, sparql_endpoint=None, void_file_url=None):
         checked = set()
@@ -107,8 +114,8 @@ class Accessibility4All:
                     continue
                 checked.add(website_url)
                 try:
-                    response = requests.get(website_url, allow_redirects=True, timeout=10)
-                    if 200 <= response.status_code < 400:
+                    response = requests.get(website_url, allow_redirects=False, timeout=10)
+                    if response.status_code == 200 or 300 <= response.status_code < 400:
                         return (1, website_url)
                     last_failure = website_url
                 except requests.RequestException as error:
@@ -271,7 +278,7 @@ class Accessibility4All:
         citation = False
         if isinstance(search_engine_metadata, dict):
             doi = search_engine_metadata.get('doi', False)
-            if doi != False and doi != '':
+            if isinstance(doi, str) and doi.strip() not in ("", "-", "absent"):
                 citation = doi
 
         if utils.is_url(sparql_endpoint):
@@ -298,7 +305,7 @@ class Accessibility4All:
         if isinstance(search_engine_metadata, dict):
             contact_in_metadata = search_engine_metadata.get('contact_point')
             if isinstance(contact_in_metadata, dict):
-                if any(has_value(contact_in_metadata.get(field)) for field in ('name', 'email')):
+                if all(has_value(contact_in_metadata.get(field)) for field in ('name', 'email')):
                     return (1, contact_in_metadata)
 
         if utils.is_url(sparql_endpoint):
@@ -320,59 +327,24 @@ class Accessibility4All:
     def dump_size(self, void_file_url, sparql_endpoint, idKG):
         resourcesDH = Aggregator.getOtherResources(idKG)
         resourcesDH = utils.insertAvailability(resourcesDH)
-        small_dump = False
-        medium_dump = False
-        large_dump = False
-        dumps = []
-        for resources in resourcesDH:
-            if resources.get("status") == "active" and resources.get("type") == "full_download":
-                dumps.append(resources['path'])
-                size = utils.estimate_file_size_gb(resources['path'])
-                if isinstance(size, (int, float)) and size < 0.500:
-                    small_dump = True
-                elif isinstance(size, (int, float)) and 0.500 <= size < 4:
-                    medium_dump = True
-                elif isinstance(size, (int, float)) and size >= 4:
-                    large_dump = True
-        
+        dumps = [item['path'] for item in resourcesDH
+                 if item.get('status') == 'active' and item.get('type') == 'full_download']
         if utils.is_url(void_file_url):
-            void_file = VoIDAnalyses.parseVoID(void_file_url)
-            dump = VoIDAnalyses.getDataDump(void_file)
-            dumps.append(dump)
+            graph = VoIDAnalyses.parseVoID(void_file_url)
+            dump = VoIDAnalyses.getDataDump(graph) if graph is not False else None
             if utils.is_url(dump):
-                size = utils.estimate_file_size_gb(dump)
-                if isinstance(size, float) and size < 0.500:
-                    small_dump = True
-                elif isinstance(size, float) and 0.500 <= size < 4:
-                    medium_dump = True
-                elif isinstance(size, float) and size >= 4:
-                    large_dump = True
-
+                dumps.append(dump)
         if utils.is_url(sparql_endpoint):
-            sparql_dumps = query.get_download_link(sparql_endpoint)
-            if isinstance(sparql_dumps, list):
-                for dump_link in sparql_dumps[0:100]:
-                    print(f"Processing link {dump_link}")
-                    if utils.is_url(dump_link):
-                        dumps.append(dump_link)
-                        size = utils.estimate_file_size_gb(dump_link)
-                        if isinstance(size, float) and size < 0.500:
-                            small_dump = True
-                        elif isinstance(size, float) and 0.500 <= size < 4:
-                            medium_dump = True
-                        elif isinstance(size, float) and size >= 4:
-                            large_dump = True
-
-        if small_dump:
-            return (1, dumps)
-        elif medium_dump:
-            return (0.5, dumps)
-        elif large_dump:
-            return (0, dumps)
-        elif len(dumps) == 0:
-            return (0, "No data dumps found")
-        elif len(dumps) > 0 and not small_dump and not medium_dump and not large_dump:
-            return (0, f"Unknown dump size for: {dumps}")
+            links = query.get_download_link(sparql_endpoint)
+            if isinstance(links, list):
+                dumps.extend(link for link in links[:100] if utils.is_url(link))
+        if not dumps:
+            return 0, "No data dumps found"
+        scores = [dump_size_score(size) for link in dict.fromkeys(dumps)
+                  if (size := utils.estimate_file_size_gb(link)) is not None]
+        if not scores:
+            return MISSING_VALUE, f"Unknown dump size for: {dumps}"
+        return max(scores), dumps
 
     # TODO: move to extension format
     def image(self, sparql_endpoint, total_resources_in_kg, limit=None):
@@ -391,16 +363,20 @@ class Accessibility4All:
         else:
             return (0, "No SPARQL endpoint provided")
     
-    def human_redeable_labels(self, sparql_endpoint, total_resources=None):
+    def human_redeable_labels(self, sparql_endpoint, total_resources=None, evidence=None):
         if utils.is_url(sparql_endpoint):
             num_labels = query.count_res_with_label(sparql_endpoint)
             num_res = query.count_res(sparql_endpoint) if total_resources is None else total_resources
+            if evidence is not None and type(num_labels) is int and num_labels >= 0:
+                evidence['resources'] = num_labels
+                if type(num_res) is int and num_res > 0:
+                    evidence['total_resources'] = num_res
             if type(num_res) is int and num_res > 0 and type(num_labels) is int and 0 <= num_labels <= num_res:
                 ratio = num_labels / num_res
                 return (ratio, f"Resources with human-readable labels: {num_labels}/{num_res}")
             if type(num_res) is int and num_res == 0:
                 return (0, "No resources found")
-            return (0, "Unable to measure label coverage: failed or inconsistent resource counts")
+            return (MISSING_VALUE, "Unable to measure label coverage: failed or inconsistent resource counts")
         return (0, "SPARQL endpoint not available")
 
     def robots_txt(self, resources, sparql_endpoint, website_url):
@@ -515,6 +491,8 @@ class Accessibility4All:
 
             # Data dumps
             dump_links_void = VoIDAnalyses.getDataDump(void_file)
+            if utils.is_url(dump_links_void):
+                dump_links_void = [dump_links_void]
             if isinstance(dump_links_void, list):
                 for link in dump_links_void:
                     if utils.checkAvailabilityResource(link):
@@ -524,11 +502,13 @@ class Accessibility4All:
             # SPARQL endpoint
             sparql_endpoint = VoIDAnalyses.getSparqlEndpoint(void_file)
             if utils.is_url(sparql_endpoint):
-                available_sparql = bool(query.check_if_up(sparql_endpoint))
+                available_sparql = available_sparql or bool(query.check_if_up(sparql_endpoint))
 
             # API links
             access_points = VoIDAnalyses.getAccessPoint(void_file)
-            if isinstance(access_points, list): 
+            if utils.is_url(access_points):
+                access_points = [access_points]
+            if isinstance(access_points, list):
                 for link in access_points:
                     if utils.checkAvailabilityResource(link):
                         available_api = True
@@ -584,14 +564,16 @@ class Accessibility4All:
         else:
             return 0, "No SPARQL endpoint provided"
 
-    def metadata_lang(self, sparql_endpoint_url, void_file):
+    def metadata_lang(self, sparql_endpoint_url, void_file, evidence=None):
         """Score language-tagged metadata triples divided by all metadata triples."""
         errors = []
         if utils.is_url(sparql_endpoint_url):
             counts = query.get_metadata_language_counts(sparql_endpoint_url)
             if isinstance(counts, tuple) and counts[0] > 0:
                 total, tagged = counts
-                return round(tagged / total, 2), (
+                if evidence is not None:
+                    evidence.update(tagged_statements=tagged, metadata_statements=total)
+                return tagged / total, (
                     f"Language-tagged metadata statements: {tagged}"
                 )
             errors.append(f"Error querying SPARQL endpoint: {counts}" if not isinstance(counts, tuple)
@@ -602,14 +584,16 @@ class Accessibility4All:
             if graph is not False:
                 total, tagged = VoIDAnalyses.getMetadataLanguageCounts(graph)
                 if total > 0:
-                    return round(tagged / total, 2), (
+                    if evidence is not None:
+                        evidence.update(tagged_statements=tagged, metadata_statements=total)
+                    return tagged / total, (
                         f"Language-tagged metadata statements: {tagged}"
                     )
                 errors.append("No dataset metadata found in VoID file")
             else:
                 errors.append("Error parsing VoID file")
 
-        return 0, "; ".join(errors) if errors else (
+        return MISSING_VALUE, "; ".join(errors) if errors else (
             "No SPARQL endpoint or VoID file provided to check languages in the metadata"
         )
 

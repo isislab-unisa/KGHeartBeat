@@ -1,295 +1,206 @@
+"""Run the AccessibleLOD checks independently of the 20 quality dimensions."""
+
+import logging
+
 from API import Aggregator
 from QualityDimensions.Accessibility4All import Accessibility4All
 from QualityDimensions.Accessibility4VisuallyImpaired import Accessibility4VisuallyImpaired
 from QualityDimensions.DeafHearingAccessibility import DeafHearingAccessibility
+from QualityDimensions.HumanAccessibility import (
+    HumanAccessibility, dump_format, media_coverage, media_features,
+)
+from QualityDimensions.base import MISSING_VALUE
 import utils
 import query
 
+
 class EvaluateHumanCenteredAcc:
-    
-    def __init__(self, kg_quality):
+    def __init__(self, kg_quality, context=None, triples=None, metadata=None):
         self.kg_quality = kg_quality
-        self.triple_limit = getattr(kg_quality.extra, 'tripleRetrieval', {}).get('limit', 10000)
-        self.query_endpoint = getattr(kg_quality.extra, 'queryEndpointUrl', kg_quality.extra.endpointUrl)
+        self.context = context
+        self.triples = triples
+        extra = kg_quality.extra
+        self.extra = extra
+        self.triple_limit = (self.context.triple_limit if self.context else
+                             getattr(extra, 'tripleRetrieval', {}).get('limit', 10000))
+        endpoint = (self.context.access_url if self.context else
+                    getattr(extra, 'queryEndpointUrl', extra.endpointUrl))
         self.data_available = (kg_quality.availability.sparqlEndpoint == 'Available'
-                               or (getattr(kg_quality.extra, 'analysisSource', None) == 'rdf_dump'
-                                   and bool(self.query_endpoint)))
+                               or (getattr(extra, 'analysisSource', None) == 'rdf_dump' and bool(endpoint)))
+        self.query_endpoint = endpoint if self.data_available else None
         self.accessibility4all = Accessibility4All()
         self.accessibility4visuallyimpaired = Accessibility4VisuallyImpaired()
         self.deaf_hearing_accessibility = DeafHearingAccessibility()
-        self.search_engine_metadata = self.recover_search_engine_metadata(kg_quality.extra.KGid)
-        self.total_resources_in_kg = utils.run_with_timeout(query.count_res,args=(self.query_endpoint,), timeout=1800)
+        self._features = {}
+        self.observations = {}
+        self.search_engine_metadata = metadata
+        if metadata is None and extra.KGid and not context:
+            self.search_engine_metadata = self._run(
+                'catalogue', lambda: Aggregator.getDataPackage(extra.KGid), False)
+        self.total_resources_in_kg = self._run(
+            'resources', lambda: utils.run_with_timeout(query.count_res, args=(endpoint,), timeout=1800),
+            False) if self.data_available else False
 
+    def _warning(self, message):
+        if self.context:
+            self.context.warning('Human accessibility | ' + message)
+        else:
+            logging.getLogger(__name__).warning(message)
 
-    def recover_search_engine_metadata(self, kg_identifier):
-        metadata = Aggregator.getDataPackage(kg_identifier)
-        if metadata == False:
-            print(f"Metadata not found for {kg_identifier}")
-            
-            return False
-        return metadata
-        
+    def _run(self, key, callback, fallback):
+        try:
+            if self.context:
+                return self.context.timed(key, 'Human accessibility', callback)
+            return callback()
+        except Exception as error:
+            self._warning(f'{key}: {error}')
+            return fallback
+
+    def _check(self, key, function, *args, **kwargs):
+        result = self._run(key, lambda: function(*args, **kwargs), None)
+        if not isinstance(result, tuple) or len(result) != 2:
+            return MISSING_VALUE, f'Unable to measure {key}'
+        value, details = result
+        if not isinstance(value, (int, float)) or not 0 <= value <= 1:
+            self._warning(f'{key}: {details}')
+            return MISSING_VALUE, details
+        return result
+
+    def _data_check(self, key, function, *args, **kwargs):
+        if not self.data_available:
+            return MISSING_VALUE, 'No queryable dataset'
+        return self._check(key, function, *args, **kwargs)
+
     def evaluate_perceivable(self):
-        sparql_endpoint = self.query_endpoint
-        void_file_url = self.kg_quality.extra.urlVoid
-        resourcesDH = self.kg_quality.extra.other_resources
+        args = self.query_endpoint, self.extra.urlVoid, self.extra.other_resources
+        checks = {'image': self.deaf_hearing_accessibility.image_metadata,
+                  'audio': self.accessibility4visuallyimpaired.audio_meta,
+                  'video': self.deaf_hearing_accessibility.video_meta}
+        results = {}
+        for kind, check in checks.items():
+            results[kind + '_metadata'] = self._check(kind + '_metadata', check, *args)
+            results[kind] = self._data_check(kind, media_coverage, self.query_endpoint,
+                                             kind, self.total_resources_in_kg, self.observations.setdefault(kind, {}))
+        return HumanAccessibility.dimension('perceivable', results)
 
-        image_metadata = self.deaf_hearing_accessibility.image_metadata(sparql_endpoint,void_file_url,resourcesDH)
-        
-        image = self.accessibility4all.image(sparql_endpoint,self.total_resources_in_kg, limit=self.triple_limit)
-        
-        audio_metadata = self.accessibility4visuallyimpaired.audio_meta(sparql_endpoint,void_file_url,resourcesDH)
-        
-        audio = self.accessibility4visuallyimpaired.audio(sparql_endpoint,self.total_resources_in_kg, limit=self.triple_limit)
-
-        video_metadata = self.deaf_hearing_accessibility.video_meta(sparql_endpoint,void_file_url,resourcesDH)  
-
-        video = self.deaf_hearing_accessibility.video(sparql_endpoint,self.total_resources_in_kg, limit=self.triple_limit)
-
-        perceivable_scores_sum = (image_metadata[0] + image[0] + audio_metadata[0] + audio[0] + video_metadata[0] + video[0])
-
-        perceivable_score = perceivable_scores_sum / 6
-
-        return {    
-            "image_metadata": {
-                "score": image_metadata[0],
-                "details": image_metadata[1]},
-            "image": {
-                "score": image[0],
-                "details": image[1]},
-            "audio_metadata": {
-                "score": audio_metadata[0],
-                "details": audio_metadata[1]},
-            "audio": {
-                "score": audio[0],
-                "details": audio[1]},
-            "video_metadata": {
-                "score": video_metadata[0],
-                "details": video_metadata[1]},
-            "video": {
-                "score": video[0],
-                "details": video[1]},
-            "perceivable_score" : perceivable_score
-        }
+    def _labels(self):
+        result = self._data_check('labels', self.accessibility4all.human_redeable_labels,
+                                  self.query_endpoint, self.total_resources_in_kg,
+                                  self.observations.setdefault('human_readable_labels', {}))
+        if result[0] != MISSING_VALUE or not self.context or not isinstance(self.triples, list) or not self.triples:
+            return result
+        rows = self.triples[:self.triple_limit]
+        subjects = {row['s']['value'] for row in rows}
+        labelled = {row['s']['value'] for row in rows
+                    if row['p']['value'] == 'http://www.w3.org/2000/01/rdf-schema#label'}
+        self.observations['human_readable_labels'].update(
+            sampled_resources=len(labelled), sampled_total=len(subjects))
+        key = 'humanAccessibility.labels'
+        self.context.record_fallback(key, rows, considered=len(subjects))
+        coverage = self.extra.tripleRetrieval
+        coverage.setdefault('query_fallbacks', {})[key] = self.context.query_fallbacks[key]
+        if key not in coverage.setdefault('metrics', []):
+            coverage['metrics'].append(key)
+        return len(labelled) / len(subjects), f'Retrieved triples only: {len(labelled)}/{len(subjects)} subjects'
 
     def evaluate_understandable(self):
-        sparql_endpoint = self.query_endpoint
-        void_file_url = self.kg_quality.extra.urlVoid
-
-        data_lang = self.kg_quality.versatility.languagesQ
-        if isinstance(data_lang, list) and len(data_lang) > 0:
-            data_lang_score = (1, f"Languages available: {data_lang}")
-        elif data_lang == 0:
-            data_lang_score = (0, "No language specified")
-        elif not self.data_available:
-            data_lang_score = (0, "No SPARQL endpoint available")
+        checks = self.accessibility4all
+        endpoint, void = self.query_endpoint, self.extra.urlVoid
+        languages = self.kg_quality.versatility.languagesQ
+        if self.data_available and isinstance(languages, list):
+            tags = {tag.strip().lower() for tag in languages if isinstance(tag, str) and tag.strip() not in ('', '-')}
+            self.observations['data_language'] = {'language_tags': len(tags)}
+            data = int(bool(tags)), f'Languages available: {languages}'
+        elif self.data_available and type(languages) is int and languages == 0:
+            data = 0, 'No language specified'
         else:
-            data_lang_score = (0, "Error fetching languages")
-        
-        metadata_lang = self.accessibility4all.metadata_lang(self.query_endpoint, self.kg_quality.extra.urlVoid)
-        data_lang_details, metadata_lang_details = self.accessibility4all.language_audit_details(
-            self.kg_quality.extra.endpointUrl, data_lang_score, metadata_lang
-        )
-
-        if self.data_available:
-            # numLabel counts annotation statements, so several labels on one
-            # resource must not be divided by a count of distinct resources.
-            human_readable_labels_score = self.accessibility4all.human_redeable_labels(
-                sparql_endpoint, total_resources=self.total_resources_in_kg
-            )
-        else:
-            human_readable_labels_score = (0, "No SPARQL endpoint available")
-        
-        examples = self.accessibility4all.examples(self.kg_quality.extra.urlVoid, self.query_endpoint, self.search_engine_metadata)
-
-        description_readability = self.accessibility4all.description_readability(sparql_endpoint, void_file_url, Aggregator.getDescription(self.search_engine_metadata))
-
-        understandable_sum = (data_lang_score[0] + metadata_lang[0] + human_readable_labels_score[0] + examples[0] + description_readability[0])
-
-        understandable_score = understandable_sum / 5
-
-
-        return {
-            "metadata_language": {
-                "score": metadata_lang[0],
-                "details": metadata_lang_details},
-            "data_language": {
-                "score": data_lang_score[0],
-                "details": data_lang_details},
-            "human_readable_labels": {
-                "score": human_readable_labels_score[0],
-                "details": human_readable_labels_score[1]},
-            "examples": { 
-                "score": examples[0],
-                "details": examples[1]},
-            "description_readability": {
-                "score": description_readability[0],
-                "details": description_readability[1]},
-            "understandable_score": understandable_score
-        }
-
+            data = MISSING_VALUE, 'Data language unavailable'
+        metadata = self._check('metadata_language', checks.metadata_lang, endpoint, void,
+                               self.observations.setdefault('metadata_language', {}))
+        details = self._run('language audit', lambda: checks.language_audit_details(
+            self.extra.endpointUrl, data, metadata), (data[1], metadata[1]))
+        return HumanAccessibility.dimension('understandable', {
+            'data_language': (data[0], details[0]),
+            'metadata_language': (metadata[0], details[1]),
+            'human_readable_labels': self._labels(),
+            'examples': self._check('examples', checks.examples, void, endpoint, self.search_engine_metadata),
+            'description_readability': self._check('readability', lambda: checks.description_readability(
+                endpoint, void, Aggregator.getDescription(self.search_engine_metadata))),
+        })
 
     def evaluate_operable(self):
-        status_dump1 = self.kg_quality.availability.RDFDumpM
-        status_dum2 = self.kg_quality.availability.RDFDumpQ
+        checks = self.accessibility4all
+        extra, kg = self.extra, self.kg_quality
+        urls = extra.downloadUrl if isinstance(getattr(extra, 'downloadUrl', None), list) else []
+        resources = extra.other_resources if isinstance(extra.other_resources, list) else []
+        formats = [r.format for r in resources if getattr(r, 'type', None) == 'full_download'
+                   and r.status == 'active' and r.format]
+        if isinstance(getattr(extra, 'rdfDumpSource', None), str) and extra.rdfDumpSource:
+            urls = urls + [extra.rdfDumpSource]
+        available = bool(urls) or kg.availability.RDFDumpQ is True or bool(formats)
+        license_value = next((v for v in (kg.licensing.licenseMetadata, kg.licensing.licenseQuery)
+                              if v and v not in ('-', 'absent', ['-'])), False)
+        return HumanAccessibility.dimension('operable', {
+            'contact_point': self._check('contact', checks.contact_point, self.search_engine_metadata,
+                                         self.query_endpoint, extra.urlVoid),
+            'dump_size': self._check('dump size', checks.dump_size, extra.urlVoid, self.query_endpoint, extra.KGid),
+            'authentication': self._check('authentication', checks.check_authentication, extra.endpointUrl),
+            'common_format_availability': self._check('dump format', dump_format, available, formats, urls),
+            'open_license': self._check('license', checks.open_license, license_value),
+            'alternative_access_point': self._check('access points', checks.alternative_access_point,
+                                                    extra.urlVoid, extra.endpointUrl, extra.KGid),
+        })
 
-        contact_person = self.accessibility4all.contact_point(self.search_engine_metadata, self.query_endpoint, self.kg_quality.extra.urlVoid)
-        dump_size = self.accessibility4all.dump_size(self.kg_quality.extra.urlVoid, self.query_endpoint, self.kg_quality.extra.KGid)
-        auth = self.accessibility4all.check_authentication(self.kg_quality.extra.endpointUrl)
-
-        dump_format = self.kg_quality.extra.commonMediaType
-        if dump_format == True:
-            dump_format_score = (1, "Common formats available")
-        elif dump_format == False and (status_dump1 == 1 or status_dum2 == True):
-            dump_format_score = (0.5, "Dump available but no common formats found")
-        else:
-            dump_format_score = (0, "No dump provided for the KG")
-
-        licenseMetadata = self.kg_quality.licensing.licenseMetadata
-        licenseQuery = self.kg_quality.licensing.licenseQuery
-        if licenseMetadata:
-            opens_license = self.accessibility4all.open_license(licenseMetadata)
-        elif licenseQuery:
-            opens_license = self.accessibility4all.open_license(licenseQuery)
-        else:
-            opens_license = (0, "No license specified")
-
-        alternative_access_point = self.accessibility4all.alternative_access_point(self.kg_quality.extra.urlVoid, self.kg_quality.extra.endpointUrl, self.kg_quality.extra.KGid)
-
-        operable_sum = (contact_person[0] + dump_size[0] + auth[0] + dump_format_score[0] + opens_license[0] + alternative_access_point[0])
-        operable_score = operable_sum / 6
-
-        return {
-            "contact_point": {
-                "score": contact_person[0],
-                "details": contact_person[1]},
-            "dump_size": {
-                "score": dump_size[0],
-                "details": dump_size[1]},
-            "authentication": {
-                "score": auth[0],
-                "details": auth[1]},
-            "common_format_availability": {
-                "score": dump_format_score[0],
-                "details": dump_format_score[1]},
-            "open_license": {
-                "score": opens_license[0],
-                "details": opens_license[1]},
-            "alternative_access_point": {
-                "score": alternative_access_point[0],
-                "details": alternative_access_point[1]},
-            "operable_score": operable_score
-        }
-    
     def evaluate_robust(self):
-        versioning = self.accessibility4all.version(self.kg_quality.extra.urlVoid, self.query_endpoint)
-        webpage_broken_links = self.accessibility4all.webpage_status(self.search_engine_metadata, self.query_endpoint, self.kg_quality.extra.urlVoid)
-        metadata_broken_links_rate = self.accessibility4all.metadata_broken_links_rate(self.search_engine_metadata, self.query_endpoint, self.kg_quality.extra.urlVoid, self.kg_quality.extra.KGid)
-        canonical_id = self.accessibility4all.canonical_citation(self.kg_quality.extra.urlVoid, self.query_endpoint, self.search_engine_metadata)
+        checks = self.accessibility4all
+        endpoint, void, metadata = self.query_endpoint, self.extra.urlVoid, self.search_engine_metadata
+        return HumanAccessibility.dimension('robust', {
+            'versioning': self._check('version', checks.version, void, endpoint),
+            'webpage_broken_links': self._check('webpage', checks.webpage_status, metadata, endpoint, void),
+            'metadata_broken_links_rate': self._check('metadata links', checks.metadata_broken_links_rate,
+                                                      metadata, endpoint, void, self.extra.KGid),
+            'canonical_id': self._check('canonical ID', checks.canonical_citation, void, endpoint, metadata),
+        })
 
-        robust_score = (versioning[0] + webpage_broken_links[0] + metadata_broken_links_rate[0] + canonical_id[0]) / 4
+    def _media(self, kind):
+        if kind not in self._features:
+            if not self.data_available:
+                self._features[kind] = {}
+            else:
+                self._features[kind] = self._run(kind + ' features', lambda: media_features(
+                    self.deaf_hearing_accessibility, self.query_endpoint, kind,
+                    self.total_resources_in_kg, self.triple_limit, self._warning, self.observations), {})
+        return self._features[kind]
 
-        return {
-            "versioning": {
-                "score": versioning[0],
-                "details": versioning[1]},
-            "webpage_broken_links": {
-                "score": webpage_broken_links[0],
-                "details": webpage_broken_links[1]},
-            "metadata_broken_links_rate": {
-                "score": metadata_broken_links_rate[0],
-                "details": metadata_broken_links_rate[1]},
-            "canonical_id": {
-                "score": canonical_id[0],
-                "details": canonical_id[1]},
-            "robust_score": robust_score
-        }
-    
     def evaluate_access_4_visually_impaired(self):
-        sparql_endpoint = self.query_endpoint
+        return HumanAccessibility.dimension('accessibility_for_visually_impaired', {
+            'alt_image': self._data_check('alt', self.accessibility4visuallyimpaired.alt_image,
+                                          self.query_endpoint, limit=self.triple_limit, observations=self.observations),
+            'audio_descriptions': self._media('audio').get('description_ratio', (MISSING_VALUE, 'Unavailable')),
+        })
 
-        alt_image = self.accessibility4visuallyimpaired.alt_image(sparql_endpoint, limit=self.triple_limit)
-        audio_descriptions = self.deaf_hearing_accessibility.check_audio_description_subtitles(sparql_endpoint, limit=self.triple_limit)['description_ratio']
-
-        acc_4_4_visually_impaired_score = (alt_image[0] + audio_descriptions[0]) / 2
-
-        return {
-            "alt_image": {
-                "score": alt_image[0],
-                "details": alt_image[1]},
-            "audio_descriptions": {
-                "score": audio_descriptions[0],
-                "details": audio_descriptions[1]},
-            "accessibility_for_visually_impaired_score": acc_4_4_visually_impaired_score
-        }
-
-    
     def evaluate_access_4_deaf_hearing(self):
-        sparql_endpoint = self.query_endpoint
-        status_sparql_endpoint = self.kg_quality.availability.sparqlEndpoint
+        results = {}
+        for kind in ('audio', 'video'):
+            features = self._media(kind)
+            for prefix, key in [('sign_Lang', 'sign_language'), ('captions', 'subtitle'),
+                                ('transcript', 'transcript')]:
+                results[prefix + '_' + kind] = features.get(key + '_ratio', (MISSING_VALUE, 'Unavailable'))
+        results['video_descriptions'] = self._media('video').get('description_ratio', (MISSING_VALUE, 'Unavailable'))
+        return HumanAccessibility.dimension('accessibility_for_deaf_hearing', results)
 
-        video_results = self.deaf_hearing_accessibility.check_video_description_subtitles(sparql_endpoint, limit=self.triple_limit)
-        audio_results = self.deaf_hearing_accessibility.check_audio_description_subtitles(sparql_endpoint, limit=self.triple_limit)
-
-        video_descriptions = video_results['description_ratio']
-        sign_lang_video = video_results['sign_language_ratio']
-        sign_lang_audio = audio_results['sign_language_ratio']
-        captions_video = video_results['subtitle_ratio']
-        captions_audio = audio_results['subtitle_ratio']
-        transcript_video = video_results['description_ratio']
-        transcript_audio = audio_results['description_ratio']
-
-        if self.data_available:
-            access_4_deaf_hearing_score = (video_descriptions[0] + sign_lang_video[0] + sign_lang_audio[0] + captions_video[0] + captions_audio[0] + transcript_video[0] + transcript_audio[0]) / 7
-        else:
-            access_4_deaf_hearing_score = 0
-
-        return {
-            "video_descriptions": {
-                "score": video_descriptions[0],
-                "details": video_descriptions[1]},
-            "sign_Lang_video": {
-                "score": sign_lang_video[0],
-                "details": sign_lang_video[1]},
-            "sign_Lang_audio": {
-                "score": sign_lang_audio[0],
-                "details": sign_lang_audio[1]},
-            "captions_video": {
-                "score": captions_video[0],
-                "details": captions_video[1]},
-            "captions_audio": { 
-                "score": captions_audio[0],
-                "details": captions_audio[1]},
-            "transcript_video": {
-                "score": transcript_video[0],
-                "details": transcript_video[1]},
-            "transcript_audio": {  
-                "score": transcript_audio[0],
-                "details": transcript_audio[1]},
-            "accessibility_for_deaf_hearing_score": access_4_deaf_hearing_score
-        }
-    
     def evaluate_all(self):
-        perceivable = self.evaluate_perceivable()
-        operable = self.evaluate_operable()
-        understandable = self.evaluate_understandable()
-        robust = self.evaluate_robust()
-        access_4_visually_impaired = self.evaluate_access_4_visually_impaired()
-        access_4_deaf_hearing = self.evaluate_access_4_deaf_hearing()
+        report = HumanAccessibility({
+            'perceivable': self.evaluate_perceivable(),
+            'understandable': self.evaluate_understandable(),
+            'operable': self.evaluate_operable(),
+            'robust': self.evaluate_robust(),
+            'accessibility_for_visually_impaired': self.evaluate_access_4_visually_impaired(),
+            'accessibility_for_deaf_hearing': self.evaluate_access_4_deaf_hearing(),
+        })
+        self._attach_evidence(report)
+        return report
 
-        sum_overall_no_special = (perceivable['perceivable_score'] + operable['operable_score'] + understandable['understandable_score'] + robust['robust_score'] )
-        sum_overall_with_special = (perceivable['perceivable_score'] + operable['operable_score'] + understandable['understandable_score'] + robust['robust_score'] + access_4_visually_impaired['accessibility_for_visually_impaired_score'] + access_4_deaf_hearing['accessibility_for_deaf_hearing_score'])
-        sum_overall_only_special = (access_4_visually_impaired['accessibility_for_visually_impaired_score'] + access_4_deaf_hearing['accessibility_for_deaf_hearing_score'])
-
-        return {
-            "perceivable": perceivable,
-            "operable": operable,
-            "understandable": understandable,
-            "robust": robust,
-            "accessibility_for_visually_impaired": access_4_visually_impaired,
-            "accessibility_for_deaf_hearing": access_4_deaf_hearing,
-            "overall_score_no_special": sum_overall_no_special,
-            "overall_score_with_special": sum_overall_with_special,
-            "overall_score_only_special": sum_overall_only_special,
-            "overall_score_accessibility": (perceivable['perceivable_score'] + operable['operable_score'] + understandable['understandable_score'] + robust['robust_score'] + access_4_visually_impaired['accessibility_for_visually_impaired_score'] + access_4_deaf_hearing['accessibility_for_deaf_hearing_score']) / 6
-        }
+    def _attach_evidence(self, report):
+        self._run('supporting evidence', lambda: report.attach_evidence(
+            self.observations, self.query_endpoint, self.triple_limit, self._warning), None)

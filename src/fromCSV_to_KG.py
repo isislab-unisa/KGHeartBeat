@@ -85,8 +85,8 @@ def convert_to_kg_with_llms(filename,block_dimension):
 
 
 def convert_to_kg_code_from_llm(filename):
-    here = os.path.dirname(os.path.abspath(__file__))
-    save_path = os.path.join(here,'../Analysis results')
+    from result_paths import results_dir
+    save_path = results_dir()
 
     # Define namespaces
     DQV = Namespace("http://www.w3.org/ns/dqv#")

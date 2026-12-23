@@ -76,6 +76,7 @@ class DBinterface():
             "kg_name": kg_quality.believability.title,
             "dataset_source": getattr(kg_quality.extra, 'datasetSource', 'unknown'),
             "analysis_date" : today_date_str,
+            "Human_accessibility": kg_quality.human_accessibility.to_document(),
             "Accessibility": [{"Availability" : availability_dict},{"Licensing" : kg_quality.licensing.__dict__}, {"Interlinking" :kg_quality.interlinking.to_dict()}, 
                               {"Security" : kg_quality.security.__dict__}, {"Performance" : kg_quality.performance.__dict__}],
             "Intrinsic": [{"Accuracy" : kg_quality.accuracy.__dict__}, {"Consistency" : kg_quality.consistency.__dict__}, {"Conciseness" : kg_quality.conciseness.__dict__}],

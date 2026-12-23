@@ -20,6 +20,8 @@ from QualityDimensions.Verifiability import Verifiability
 from QualityDimensions.Versatility import Versatility
 from QualityDimensions.Volatility import Volatility
 from QualityDimensions.FiveStar import FiveStar
+from QualityDimensions.HumanAccessibility import HumanAccessibility
+
 
 class KnowledgeGraph:
     def __init__(self,availability,currency,versatility,security,rConciseness,licensing,performance,amountOfData,volatility,interlinking,consistency,reputation,believability,verifiability,completeness,rConsistency,understendability,interpretability,conciseness,accuracy,extra):
@@ -45,7 +47,7 @@ class KnowledgeGraph:
         self.accuracy = accuracy
         self.extra = extra
         self.fairness = False
-        self.human_accessibility = False
+        self.human_accessibility = HumanAccessibility.unavailable()
         self.five_star = FiveStar()
 
     def getQualityKG(self):

@@ -1773,6 +1773,9 @@ def get_contact_point(endpoint_url):
                 ?p ?o .
         VALUES ?type { void:Dataset dcat:Dataset }
         VALUES ?p { dcat:contactPoint }
+        ?o (<http://www.w3.org/2006/vcard/ns#fn>|<http://xmlns.com/foaf/0.1/name>|<https://schema.org/name>|<http://schema.org/name>) ?name ;
+           (<http://www.w3.org/2006/vcard/ns#hasEmail>|<http://xmlns.com/foaf/0.1/mbox>|<https://schema.org/email>|<http://schema.org/email>) ?email .
+        FILTER(REGEX(STR(?name), "[^ ]") && REGEX(STR(?email), "[^ ]"))
     }
     LIMIT 1
     """
@@ -1895,55 +1898,43 @@ def get_apis_url(endpoint_url):
 
 @log_in_out
 def count_res_with_label(endpoint_url):
-    sparql = SPARQLWrapper(endpoint_url)
-    sparql.setQuery('''
-        PREFIX skosxl: <http://www.w3.org/2008/05/skos-xl#>
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
-        PREFIX dcterms: <http://purl.org/dc/terms/>
-        PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-        PREFIX awol: <http://bblfish.net/work/atom-owl/2006-06-06/#>
-        PREFIX wdrs: <http://www.w3.org/2007/05/powder-s#>
-        PREFIX schema: <http://schema.org/>
-
+    return _select_count(endpoint_url, """
         SELECT (COUNT(DISTINCT ?s) AS ?triples)
-        WHERE {
-        { ?s rdfs:label ?o }
-        UNION { ?s foaf:name ?o }
-        UNION { ?s skos:prefLabel ?o }
-        UNION { ?s dcterms:title ?o }
-        UNION { ?s dcterms:description ?o }
-        UNION { ?s rdfs:comment ?o }
-        UNION { ?s awol:label ?o }
-        UNION { ?s dcterms:alternative ?o }
-        UNION { ?s skos:altLabel ?o }
-        UNION { ?s skos:note ?o }
-        UNION { ?s wdrs:text ?o }
-        UNION { ?s skosxl:altLabel ?o }
-        UNION { ?s skosxl:hiddenLabel ?o }
-        UNION { ?s skosxl:prefLabel ?o }
-        UNION { ?s skosxl:literalForm ?o }
-        UNION { ?s schema:name ?o }
-        UNION { ?s schema:description ?o }
-        UNION { ?s schema:alternateName ?o }
-        }
+        WHERE { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?label }
+    """)
 
-    ''')
-    try:
-        sparql.setTimeout(300)
-        sparql.setReturnFormat(JSON)
-        results = sparql.query().convert()
-        if isinstance(results,dict):
-            value = utils.getResultsFromJSONCountInt(results)
-            return value
-        elif isinstance(results,Document):
-            value = utils.getResultsFromXMLCount(results)
-            return value
-        else:
-            return False
-    except Exception as e:
-        print(e)
-        return False
+
+def accessibility_resource_count(endpoint, kind):
+    """Count owners, so shared files and multiple files per resource count correctly."""
+    if kind == 'image':
+        prefixes, pattern = IMAGE_PREFIXES, IMAGE_MATCHES
+    else:
+        extensions = {'audio': 'mp3|wav|flac|ogg|m4a|aac|wma|aiff',
+                      'video': 'mp4|avi|mov|wmv|flv|mkv|webm|mpeg|mpg'}[kind]
+        prefixes = ''
+        pattern = f'?s ?p ?o . FILTER(isIRI(?o) && REGEX(STR(?o), "[.]({extensions})$", "i"))'
+    return _select_count(endpoint, f'{prefixes} SELECT (COUNT(DISTINCT ?s) AS ?triples) WHERE {{ {pattern} }}')
+
+
+def accessibility_media_count(endpoint, iris, *, transcripts=False):
+    """Count distinct owners of described media or media with explicit transcripts."""
+    if not iris:
+        return 0
+    values = ' '.join(rdflib.URIRef(iri).n3() for iri in iris)
+    if transcripts:
+        pattern = """
+            ?media (<https://schema.org/transcript>|<http://schema.org/transcript>) ?text .
+            FILTER(STRLEN(STR(?text)) > 0)
+        """
+        key = '?media'
+    else:
+        pattern = '?owner ?p ?media .'
+        key = '?owner'
+    return _select_count(endpoint, f"""
+        SELECT (COUNT(DISTINCT {key}) AS ?triples)
+        WHERE {{ VALUES ?media {{ {values} }} {pattern} }}
+    """)
+
 
 @log_in_out
 def count_res(endpoint_url):
@@ -2189,8 +2180,8 @@ def fetch_objects_value(endpoint_url, limit=10000, condition = (), max_objects=N
                 break  # no more results
 
             for result in bindings:
-                o = result["o"]["value"].lower()
-                if o.endswith(condition):
+                o = result["o"]["value"]
+                if o.lower().endswith(condition):
                     values.append(o)
             offset += len(bindings)
         except Exception as e:
@@ -2479,3 +2470,22 @@ def get_kg_webpages(endpoint_url):
         return False
     except Exception:
         return False
+
+
+def accessibility_evidence_count(endpoint, kind, limit=100):
+    """Bound the independent evidence probe. A hit is never a coverage estimate."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError('Expected a positive evidence limit')
+    if kind == 'human_readable_labels':
+        prefixes, pattern = '', '?s <http://www.w3.org/2000/01/rdf-schema#label> ?o .'
+    elif kind == 'data_language':
+        prefixes, pattern = '', '?s ?p ?o . FILTER(isLiteral(?o) && LANG(?o) != "")'
+    else:
+        prefixes, pattern = media_presence_query(endpoint, kind).split('ASK {', 1)
+        pattern = pattern.rsplit('}', 1)[0]
+    return _select_count(endpoint, f"""
+        {prefixes}
+        SELECT (COUNT(*) AS ?triples) WHERE {{
+            {{ SELECT DISTINCT ?s WHERE {{ {pattern} }} LIMIT {limit} }}
+        }}
+    """, timeout=10)

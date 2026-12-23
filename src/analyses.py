@@ -66,20 +66,23 @@ def analyses(analysis_date, idKG=None, nameKG=None, sparql_endpoint=None, rdf_du
 
 
 @contextmanager
-def analysis_session(analysis_date, idKG=None, nameKG=None, sparql_endpoint=None, rdf_dump=None, triple_limit=10000, include_profile=False):
+def analysis_session(analysis_date, idKG=None, nameKG=None, sparql_endpoint=None, rdf_dump=None, triple_limit=10000, include_profile=False,
+                     include_human_accessibility=False):
     """Keep local queries alive; optionally profile in parallel and wait on exit."""
     if triple_limit is not None and (type(triple_limit) is not int or triple_limit <= 0):
         raise ValueError('triple_limit must be a positive integer or None for full retrieval')
     with ExitStack() as stack:
         profile_worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if include_profile else None
-        kg = _analyses(analysis_date, idKG, nameKG, sparql_endpoint, rdf_dump, stack, triple_limit, profile_worker)
+        kg = _analyses(analysis_date, idKG, nameKG, sparql_endpoint, rdf_dump, stack, triple_limit, profile_worker,
+                       include_human_accessibility)
         try:
             yield kg
         finally:
             kg.extra.queryEndpointUrl = kg.extra.endpointUrl
 
 
-def _analyses(analysis_date, idKG, nameKG, sparql_endpoint, rdf_dump, stack, triple_limit=10000, profile_worker=None):
+def _analyses(analysis_date, idKG, nameKG, sparql_endpoint, rdf_dump, stack, triple_limit=10000, profile_worker=None,
+              include_human_accessibility=False):
     utils.skipCheckSSL()
 
     target = resolve_target(idKG, nameKG, sparql_endpoint, rdf_dump)
@@ -237,6 +240,10 @@ def _analyses(analysis_date, idKG, nameKG, sparql_endpoint, rdf_dump, stack, tri
         dimensions["accuracy"],
         extra,
     )
+    if include_human_accessibility:
+        from evaluate_human_centered_acc import EvaluateHumanCenteredAcc
+        evaluation = EvaluateHumanCenteredAcc(kg, context, values.get('all_triples'), target.metadata)
+        kg.human_accessibility = evaluation.evaluate_all()
     kg.five_star = calculate_five_star(
         context, kg, values.get('all_triples'),
         query_available=endpoint_check.available,

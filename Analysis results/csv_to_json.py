@@ -30,6 +30,18 @@ def parse_triple_retrieval(rows):
         return value
 
 
+def attach_accessibility_evidence(metrics, rows):
+    try:
+        evidence = json.loads(rows.get('Human accessibility evidence') or '{}')
+    except (TypeError, ValueError):
+        return
+    if isinstance(evidence, dict):
+        for key, observation in evidence.items():
+            metric = metrics.get(key)
+            if isinstance(metric, dict) and 'score' in metric and isinstance(observation, dict):
+                metric['evidence'] = observation
+
+
 def full_csv(results_dir=RESULTS_DIR):
     p = Path(results_dir)
     output_dir = p / 'json_files'
@@ -250,6 +262,7 @@ def full_csv(results_dir=RESULTS_DIR):
                         }
                     }
 
+                attach_accessibility_evidence(data['Human_accessibility'], rows)
                 data['Extra']['triple_retrieval'] = parse_triple_retrieval(rows)
                 data['FiveStar'] = five_star_from_csv(rows)
                 with (output_dir / (kg_id + ' ' + filename + '.json')).open('w',encoding='utf-8') as jsonFile:

@@ -18,7 +18,6 @@ import fromCSV_to_KG
 import Graph
 from API.monitoring_requests import MonitoringRequests
 from evaluate_fairness import EvaluateFAIRness
-from evaluate_human_centered_acc import EvaluateHumanCenteredAcc
 from API import CHeCloudAPI
 from API import YummyDataAPI
 from API import WikidataAPI
@@ -36,7 +35,7 @@ useDB = False
 def analyse_target(analysis_date, source, target_options, analysis_options):
     """Run all calculations for one independent KG without writing shared output."""
     start_analysis = time.time()
-    with analyses.analysis_session(analysis_date, **target_options, **analysis_options) as kg:
+    with analyses.analysis_session(analysis_date, include_human_accessibility=True, **target_options, **analysis_options) as kg:
         score = Score(kg, 20)
         total_score, normalized_score = score.getWeightedDimensionScore(1)
         kg.extra.score = float(f"{total_score:.3f}")
@@ -50,9 +49,6 @@ def analyse_target(analysis_date, source, target_options, analysis_options):
         evaluation.evaluate_reusability()
         evaluation.calculate_FAIR_score()
         kg.fairness = evaluation.fairness
-
-        human_accessibility_evaluation = EvaluateHumanCenteredAcc(kg)
-        kg.human_accessibility = human_accessibility_evaluation.evaluate_all()
 
     return source, kg, score, time.time() - start_analysis
 

@@ -219,7 +219,7 @@ def get_all_obj(graph):
 
 def get_version(graph):
     for s,p,o in graph:
-        if p == DCAT.hasVersion or DCTERMS.hasVersion:
+        if p in (URIRef('http://www.w3.org/ns/dcat#hasVersion'), DCTERMS.hasVersion) and str(o).strip():
             o = str(o)
             return o
     return False
@@ -227,17 +227,22 @@ def get_version(graph):
 def get_identifier(graph):
     schema = Namespace("https://schema.org/")
     for s,p,o in graph:
-        if p == DCTERMS.identifier or p == schema.identifier or DCTERMS.bibliographicCitation:
+        if p in (DCTERMS.identifier, schema.identifier, DCTERMS.bibliographicCitation) and str(o).strip():
             o = str(o)
             return o
     return False
 
 def get_contact_point(graph):
-    for s,p,o in graph:
-        if p == DCAT.contactPoint:
-            o = str(o)
-            return o
+    vcard = Namespace("http://www.w3.org/2006/vcard/ns#")
+    schemas = [Namespace("https://schema.org/"), Namespace("http://schema.org/")]
+    for contact in graph.objects(None, DCAT.contactPoint):
+        names = (vcard.fn, FOAF.name, *(schema.name for schema in schemas))
+        emails = (vcard.hasEmail, FOAF.mbox, *(schema.email for schema in schemas))
+        if all(any(str(value).strip() for prop in props for value in graph.objects(contact, prop))
+               for props in (names, emails)):
+            return str(contact)
     return False
+
 
 def getExamples(graph):
     examples = []
