@@ -35,22 +35,22 @@ class Accessibility4VisuallyImpaired:
     def audio_meta(self, sparql_endpoint, void_file_url, resources):
         return utils.evaluate_metadata_media_type(sparql_endpoint, void_file_url, resources, "audio/")
     
-    def audio(self, sparql_endpoint, count_all_res):
+    def audio(self, sparql_endpoint, count_all_res, limit=None):
         if not utils.is_url(sparql_endpoint):
             return (0, "No SPARQL endpoint provided")
 
         audio_exts = ('.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.wma', '.aiff')
-        audio_count = query.fetch_objects(sparql_endpoint, condition=audio_exts)
-        if not isinstance(audio_count, int):
+        audio_count = query.fetch_objects(sparql_endpoint, condition=audio_exts, max_objects=limit)
+        if not isinstance(audio_count, int) and limit is None:
             audio_count = query.count_audio_objects_sparql(sparql_endpoint)
 
         if not isinstance(audio_count, int):
             details = f"Error counting audio resources: {audio_count}"
             return 0, utils.media_presence_audit(sparql_endpoint, 'audio', details)
         if audio_count and isinstance(count_all_res, int) and count_all_res > 0:
-            return audio_count / count_all_res, audio_count
+            return audio_count / count_all_res, f"Audio resources found: {audio_count}" + (f" (scanned up to {limit} distinct object IRIs)" if limit is not None else "")
 
-        details = f"Audio resources detected by the coverage check: {audio_count}"
+        details = f"Audio resources detected by the coverage check: {audio_count}" + (f" (scanned up to {limit} distinct object IRIs)" if limit is not None else "")
         return 0, utils.media_presence_audit(sparql_endpoint, 'audio', details, audio_count)
 
 

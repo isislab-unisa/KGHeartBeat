@@ -2086,12 +2086,14 @@ def hasAltDescription(endpoint_url,iri_to_check, limit):
         return False, []
 
 @log_in_out
-def fetch_objects(endpoint_url, limit=10000, condition = ()):
+def fetch_objects(endpoint_url, limit=10000, condition = (), max_objects=None):
     sparql = SPARQLWrapper(endpoint_url)
+    sparql.setTimeout(300)
     offset = 0
     count = 0
 
-    while True:
+    while max_objects is None or offset < max_objects:
+        page_limit = limit if max_objects is None else min(limit, max_objects - offset)
         query = f"""
         SELECT DISTINCT ?o
         WHERE {{
@@ -2099,7 +2101,7 @@ def fetch_objects(endpoint_url, limit=10000, condition = ()):
             FILTER(isIRI(?o))
         }}
         ORDER BY ?o
-        LIMIT {limit}
+        LIMIT {page_limit}
         OFFSET {offset}
         """
         try:
@@ -2115,10 +2117,10 @@ def fetch_objects(endpoint_url, limit=10000, condition = ()):
                 o = result["o"]["value"].lower()
                 if o.endswith(condition):
                     count += 1
-            offset += limit
+            offset += len(bindings)
         
         except Exception as e:
-            return count
+            return e
     return count
 
 @log_in_out
@@ -2159,12 +2161,14 @@ def fetch_subjects(endpoint_url, limit=1000, condition = ()):
     return count
 
 @log_in_out
-def fetch_objects_value(endpoint_url, limit=10000, condition = ()):
+def fetch_objects_value(endpoint_url, limit=10000, condition = (), max_objects=None):
     sparql = SPARQLWrapper(endpoint_url)
+    sparql.setTimeout(300)
     offset = 0
     values = []
 
-    while True:
+    while max_objects is None or offset < max_objects:
+        page_limit = limit if max_objects is None else min(limit, max_objects - offset)
         query = f"""
         SELECT DISTINCT ?o
         WHERE {{
@@ -2172,7 +2176,7 @@ def fetch_objects_value(endpoint_url, limit=10000, condition = ()):
             FILTER(isIRI(?o))
         }}
         ORDER BY ?o
-        LIMIT {limit}
+        LIMIT {page_limit}
         OFFSET {offset}
         """
         try:
@@ -2188,11 +2192,10 @@ def fetch_objects_value(endpoint_url, limit=10000, condition = ()):
                 o = result["o"]["value"].lower()
                 if o.endswith(condition):
                     values.append(o)
-            offset += limit
-            
-            return values
+            offset += len(bindings)
         except Exception as e:
             return e
+    return values
     
 @log_in_out
 def count_audio_objects_sparql(endpoint_url):

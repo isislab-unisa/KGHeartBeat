@@ -40,11 +40,11 @@ class EvaluateHumanCenteredAcc:
         
         audio_metadata = self.accessibility4visuallyimpaired.audio_meta(sparql_endpoint,void_file_url,resourcesDH)
         
-        audio = self.accessibility4visuallyimpaired.audio(sparql_endpoint,self.total_resources_in_kg)
+        audio = self.accessibility4visuallyimpaired.audio(sparql_endpoint,self.total_resources_in_kg, limit=self.triple_limit)
 
         video_metadata = self.deaf_hearing_accessibility.video_meta(sparql_endpoint,void_file_url,resourcesDH)  
 
-        video = self.deaf_hearing_accessibility.video(sparql_endpoint,self.total_resources_in_kg)
+        video = self.deaf_hearing_accessibility.video(sparql_endpoint,self.total_resources_in_kg, limit=self.triple_limit)
 
         perceivable_scores_sum = (image_metadata[0] + image[0] + audio_metadata[0] + audio[0] + video_metadata[0] + video[0])
 
@@ -209,7 +209,7 @@ class EvaluateHumanCenteredAcc:
         sparql_endpoint = self.query_endpoint
 
         alt_image = self.accessibility4visuallyimpaired.alt_image(sparql_endpoint, limit=self.triple_limit)
-        audio_descriptions = self.deaf_hearing_accessibility.check_audio_description_subtitles(sparql_endpoint)['description_ratio']
+        audio_descriptions = self.deaf_hearing_accessibility.check_audio_description_subtitles(sparql_endpoint, limit=self.triple_limit)['description_ratio']
 
         acc_4_4_visually_impaired_score = (alt_image[0] + audio_descriptions[0]) / 2
 
@@ -228,8 +228,8 @@ class EvaluateHumanCenteredAcc:
         sparql_endpoint = self.query_endpoint
         status_sparql_endpoint = self.kg_quality.availability.sparqlEndpoint
 
-        video_results = self.deaf_hearing_accessibility.check_video_description_subtitles(sparql_endpoint)
-        audio_results = self.deaf_hearing_accessibility.check_audio_description_subtitles(sparql_endpoint)
+        video_results = self.deaf_hearing_accessibility.check_video_description_subtitles(sparql_endpoint, limit=self.triple_limit)
+        audio_results = self.deaf_hearing_accessibility.check_audio_description_subtitles(sparql_endpoint, limit=self.triple_limit)
 
         video_descriptions = video_results['description_ratio']
         sign_lang_video = video_results['sign_language_ratio']

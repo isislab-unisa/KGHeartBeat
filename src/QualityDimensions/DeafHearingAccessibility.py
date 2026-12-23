@@ -16,19 +16,19 @@ class DeafHearingAccessibility:
     def video_meta(self, sparql_endpoint, void_file_url, resources):
         return utils.evaluate_metadata_media_type(sparql_endpoint, void_file_url, resources, "video/")
     
-    def video(self, sparql_endpoint, total_resources_in_kg):
+    def video(self, sparql_endpoint, total_resources_in_kg, limit=None):
         if not utils.is_url(sparql_endpoint):
             return (0, "No SPARQL endpoint provided")
         else:
             video_exts = ('.mp4', '.avi', '.mov', '.wmv', '.flv', '.mkv', '.webm','.mpeg', '.mpg')
-            video_count = query.fetch_objects(sparql_endpoint,condition=video_exts)
+            video_count = query.fetch_objects(sparql_endpoint,condition=video_exts, max_objects=limit)
             if isinstance(video_count, int) and video_count and isinstance(total_resources_in_kg, int) and total_resources_in_kg > 0:
-                return (video_count / total_resources_in_kg), f"Number of videos: {video_count}"
+                return (video_count / total_resources_in_kg), f"Number of videos: {video_count}" + (f" (scanned up to {limit} distinct object IRIs)" if limit is not None else "")
             elif isinstance(video_count,int):
-                details = f"Video resources detected by the coverage check: {video_count}"
+                details = f"Video resources detected by the coverage check: {video_count}" + (f" (scanned up to {limit} distinct object IRIs)" if limit is not None else "")
                 return 0, utils.media_presence_audit(sparql_endpoint, 'video', details, video_count)
             else:
-                video_bool, videos_num = query.check_video_presence(sparql_endpoint)
+                video_bool, videos_num = query.check_video_presence(sparql_endpoint, limit=limit if limit is not None else 10000)
                 if isinstance(videos_num,list) and isinstance(total_resources_in_kg,int) and total_resources_in_kg > 0:
                     return (videos_num / total_resources_in_kg), f"Number of videos: {videos_num}"
                 elif isinstance(videos_num,int):
@@ -38,7 +38,7 @@ class DeafHearingAccessibility:
                     details = f"Error counting video resources: {videos_num}"
                     return 0, utils.media_presence_audit(sparql_endpoint, 'video', details)
 
-    def check_video_description_subtitles(self, sparql_endpoint):
+    def check_video_description_subtitles(self, sparql_endpoint, limit=None):
         if not utils.is_url(sparql_endpoint):
             return {
                 "description_ratio": (0, "No SPARQL endpoint provided"),
@@ -50,9 +50,9 @@ class DeafHearingAccessibility:
             count_sub = 0
             count_sign = 0
             video_exts = ('.mp4', '.avi', '.mov', '.wmv', '.flv', '.mkv', '.webm','.mpeg', '.mpg')
-            videos = query.fetch_objects_value(sparql_endpoint,condition=video_exts)
+            videos = query.fetch_objects_value(sparql_endpoint,condition=video_exts, max_objects=limit)
             if not isinstance(videos, list) or not len(videos) > 0:
-                _, videos = query.check_video_presence(sparql_endpoint, limit = False)
+                _, videos = query.check_video_presence(sparql_endpoint, limit=limit if limit is not None else False)
 
             if isinstance(videos, list) and len(videos) > 0:
                 for video in videos:
@@ -89,7 +89,7 @@ class DeafHearingAccessibility:
                     "sign_language_ratio": (0, f"No video resources found in the KG: {videos}"),
                 }
 
-    def check_audio_description_subtitles(self, sparql_endpoint):
+    def check_audio_description_subtitles(self, sparql_endpoint, limit=None):
         if not utils.is_url(sparql_endpoint):
             return {
                 "description_ratio": (0, "No SPARQL endpoint provided"),
@@ -101,9 +101,9 @@ class DeafHearingAccessibility:
             count_sub = 0
             count_sign = 0
             audio_exts = ('.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.wma', '.aiff')
-            audios = query.fetch_objects_value(sparql_endpoint,condition=audio_exts)
+            audios = query.fetch_objects_value(sparql_endpoint,condition=audio_exts, max_objects=limit)
             if not isinstance(audios, list) or not len(audios) > 0:
-                _, audios = query.check_audio_presence(sparql_endpoint, limit = False)
+                _, audios = query.check_audio_presence(sparql_endpoint, limit=limit if limit is not None else False)
 
             if isinstance(audios, list) and len(audios) > 0:
                 for audio in audios:
